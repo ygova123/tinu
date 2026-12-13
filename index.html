@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>TINU — Food Delivery</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700;800&family=Source+Code+Pro:wght@500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-database-compat.js"></script>
+</head>
+<body>
+<div id="toast" class="toast" role="status"></div>
+
+<section id="loginView" class="login-wrap">
+  <div class="login-shell">
+    <header class="login-hero">
+      <img id="loginHeroImg" class="login-hero-bg" alt="" hidden>
+      <div class="login-hero-gradient"></div>
+      <div class="login-hero-content">
+        <div class="row-between">
+          <div class="row gap"><span class="brand-icon"><span class="material-symbols-outlined">restaurant</span></span><span class="brand-wordmark login-brand-wordmark">TINU</span></div>
+          <button id="skipBtn" type="button" class="skip-btn">Skip →</button>
+        </div>
+        <div class="login-hero-text"><h1>Hungry? Sign in in seconds</h1><p>Zero platform fee flash hours &amp; instant wallet rewards await.</p></div>
+      </div>
+    </header>
+    <main class="login-main">
+      <section class="login-card">
+        <div><h2 id="authTitle">Sign in to your account</h2><p id="authSub" class="muted small mt-small">Use your email and password or continue with Google</p></div>
+        <form id="authForm" class="form-stack">
+          <div id="signupNameWrap" hidden><label>Name<input id="authName" placeholder="Your full name"></label></div>
+          <div id="signupPhoneWrap" hidden><label>Phone<input id="authPhone" placeholder="+91 ..."></label></div>
+          <label>Email Address<input id="authEmail" type="email" placeholder="you@example.com" required></label>
+          <label><span class="row-between"><span>Password</span><button id="forgotPasswordBtn" type="button" class="link-btn">Forgot password?</button></span><span class="password-wrap"><input id="authPassword" type="password" placeholder="Enter your password" required><button id="pwToggleBtn" type="button" class="pw-eye" aria-label="Toggle password visibility"><span id="pwEye" class="material-symbols-outlined">visibility</span></button></span></label>
+          <p id="authError" class="error-text"></p>
+          <button id="authSubmitBtn" type="submit" class="btn btn-primary btn-block"><span id="authSubmitLabel">Sign In</span><span class="material-symbols-outlined">arrow_forward</span></button>
+        </form>
+        <div class="row-between divider-row"><span class="h-line"></span><span class="muted small">or</span><span class="h-line"></span></div>
+        <button id="googleBtn" type="button" class="btn btn-outline btn-block google-btn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.8 3.5 14.6 2.6 12 2.6 6.8 2.6 2.6 6.8 2.6 12s4.2 9.4 9.4 9.4c5.4 0 9-3.8 9-9.1 0-.6-.1-1.1-.2-1.6H12Z"/><path fill="#FBBC05" d="M6.3 14.3c-.2-.6-.3-1.2-.3-2.3s.1-1.7.3-2.3L3.4 7.4C2.8 8.6 2.4 10.2 2.4 12s.4 3.4 1 5l2.9-2.7Z"/><path fill="#34A853" d="M12 22c3.1 0 5.8-1 7.7-2.8l-3.6-3c-1 .7-2.4 1.1-4.1 1.1-3 0-5.5-2-6.4-4.8l-3 2.3C4.4 18.4 7.9 22 12 22Z"/><path fill="#4285F4" d="M21.4 12.3c0-.9-.1-1.5-.3-2.3H12v4.3h5.2c-.1 1.3-.8 3.2-2.4 4.5l3.6 2.8c2.2-2 3-5.1 3-9.3Z"/></svg>
+          <span>Continue with Google</span>
+        </button>
+        <p id="authModeText" class="center small muted">New to TINU? <button type="button" class="link-btn" data-action="toggle-auth-mode">Create account</button></p>
+      </section>
+      <section class="perks-banner"><span class="perks-icon"><span class="material-symbols-outlined">redeem</span></span><div><strong>Get ₹100 in TINU Wallet</strong><p class="muted small">Instant welcome bonus on your first order with code TINU50.</p></div></section>
+    </main>
+    <footer class="login-footer"><p class="muted small">By continuing, you agree to TINU's Terms of Service &amp; Privacy Policy.</p></footer>
+  </div>
+</section>
+
+<div id="appShell" class="app-shell" hidden>
+  <div id="appError" class="load-banner error" hidden>
+    <span class="material-symbols-outlined">error</span><span id="appErrorText">Could not load live data.</span>
+    <button id="retryBtn" type="button" class="btn btn-outline btn-sm">Retry</button>
+  </div>
+
+  <section id="page-home" class="page active">
+    <header class="home-head">
+      <div>
+        <div class="row gap"><span class="brand-icon"><span class="material-symbols-outlined">restaurant</span></span><span class="brand-wordmark">TINU</span></div>
+        <p class="muted small mt-small">Good food. Just a tap away.</p>
+      </div>
+      <div class="head-actions">
+        <div class="notif-wrap">
+          <button type="button" class="icon-btn bordered" data-action="toggle-notif" aria-label="Notifications"><span class="material-symbols-outlined">notifications</span></button>
+          <div id="notifPanel" class="notif-panel" hidden></div>
+        </div>
+        <button id="homeAvatarBtn" type="button" class="avatar-btn" data-page="profile" aria-label="Profile"></button>
+      </div>
+    </header>
+
+    <div id="homeOpenWrap">
+      <section class="home-hero">
+        <img id="heroImg" class="hero-bg" alt="" hidden>
+        <span id="heroEmoji" class="hero-emoji">🍕</span>
+        <div class="hero-gradient"></div>
+        <div class="hero-content">
+          <h1 id="heroTitle">Craving Something Delicious?</h1>
+          <button type="button" class="btn btn-primary btn-sm" data-action="hero-order">Order Now <span class="material-symbols-outlined">arrow_forward</span></button>
+        </div>
+      </section>
+      <div class="search-row">
+        <label class="search-box-user"><span class="material-symbols-outlined">search</span><input id="homeSearch" type="search" placeholder="Search for food or restaurants..."></label>
+        <button type="button" class="icon-btn bordered tune-btn" data-action="open-filter" aria-label="Filter"><span class="material-symbols-outlined">tune</span></button>
+      </div>
+      <div id="homeCategories" class="category-row"></div>
+      <div id="homeMoods" class="mood-row"></div>
+      <section>
+        <div class="row-between"><h2>Top Restaurants</h2><button type="button" class="link-btn" data-action="clear-home-filters">See All →</button></div>
+        <div id="homeRestaurants" class="stack-sm mt"></div>
+      </section>
+    </div>
+
+    <div id="closedWrap" hidden>
+      <section class="closed-hero">
+        <span class="pill closed-badge"><span class="material-symbols-outlined">bedtime</span>11:00 PM – 7:00 AM • Nightly Rest</span>
+        <div class="closed-art">
+          <svg viewBox="0 0 220 150" class="w-full h-full" aria-hidden="true">
+            <circle cx="34" cy="34" r="3" fill="#FFB693" class="anim-twinkle-1" style="transform-box: fill-box; transform-origin: center;"></circle>
+            <circle cx="182" cy="28" r="3.5" fill="#FFDBCC" class="anim-twinkle-2" style="transform-box: fill-box; transform-origin: center;"></circle>
+            <circle cx="196" cy="72" r="2.5" fill="#FFB693" class="anim-twinkle-1" style="transform-box: fill-box; transform-origin: center;"></circle>
+            <circle cx="24" cy="84" r="2" fill="#FFDBCC" class="anim-twinkle-2" style="transform-box: fill-box; transform-origin: center;"></circle>
+            <g class="anim-float" style="transform-box: fill-box; transform-origin: center;"><path d="M158 26a18 18 0 1 0 20 28 14 14 0 0 1-20-28Z" fill="#FFB693" style="transform-box: fill-box; transform-origin: center;"></path></g>
+            <path d="M92 48c0-6 6-6 6-12" stroke="#FFB693" stroke-width="2.5" stroke-linecap="round" fill="none" class="anim-steam-1" style="transform-box: fill-box; transform-origin: center;"></path>
+            <path d="M116 44c0-6 6-6 6-12" stroke="#FFDBCC" stroke-width="2.5" stroke-linecap="round" fill="none" class="anim-steam-2" style="transform-box: fill-box; transform-origin: center;"></path>
+            <g class="anim-float" style="transform-box: fill-box; transform-origin: center;"><circle cx="110" cy="58" r="6" fill="#FF6B00" style="transform-box: fill-box; transform-origin: center;"></circle><path d="M58 106a52 44 0 0 1 104 0Z" fill="#FFF3EC" style="transform-box: fill-box; transform-origin: center;"></path><path d="M74 92c10-12 24-18 36-18" stroke="#FF6B00" stroke-width="3" stroke-linecap="round" fill="none" opacity="0.55" style="transform-box: fill-box; transform-origin: center;"></path><path d="M91 92c3 3 7 3 10 0" stroke="#261812" stroke-width="2.5" stroke-linecap="round" fill="none" style="transform-box: fill-box; transform-origin: center;"></path><path d="M119 92c3 3 7 3 10 0" stroke="#261812" stroke-width="2.5" stroke-linecap="round" fill="none" style="transform-box: fill-box; transform-origin: center;"></path><rect x="46" y="106" width="128" height="10" rx="5" fill="#FF6B00" style="transform-box: fill-box; transform-origin: center;"></rect></g>
+            <text x="136" y="68" fill="#FFB693" font-family="Fredoka, sans-serif" font-size="14" font-weight="700" class="anim-twinkle-1" style="transform-box: fill-box; transform-origin: center;">Z</text>
+            <text x="148" y="56" fill="#FFDBCC" font-family="Fredoka, sans-serif" font-size="11" font-weight="700" class="anim-twinkle-2" style="transform-box: fill-box; transform-origin: center;">z</text>
+          </svg>
+        </div>
+        <div><h2>All Kitchens Are Resting</h2><p class="closed-sub">Our partner chefs have wrapped up for the night. Fresh kitchens reopen at 7:00 AM sharp.</p></div>
+        <div class="closed-countdown"><span>Reopening in</span><strong id="closedCountdown" class="mono">--h --m --s</strong></div>
+        <button id="closedNotifyBtn" type="button" class="btn btn-primary btn-block" data-action="toggle-notify"><span id="closedNotifyIcon" class="material-symbols-outlined">notifications_active</span><span id="closedNotifyLabel">Notify Me at 7:00 AM</span></button>
+      </section>
+      <section>
+        <div class="row-between"><h3>Pre-Order Tomorrow's Breakfast</h3><span class="pill peach">7:00 AM Slot</span></div>
+        <div id="closedItems" class="stack-sm mt"></div>
+      </section>
+      <section class="info-note"><span class="material-symbols-outlined primary-icon">info</span><p class="muted small">Kitchens close nightly from 11:00 PM to 7:00 AM. Scheduled morning orders are dispatched automatically at 7:05 AM.</p></section>
+    </div>
+  </section>
+
+  <section id="page-restaurant" class="page flush">
+    <div id="restaurantContent"></div>
+    <div id="restSticky" class="rest-sticky"></div>
+  </section>
+
+  <section id="page-cart" class="page flush">
+    <header class="inner-head">
+      <button type="button" class="icon-btn" data-action="cart-back" aria-label="Back"><span class="material-symbols-outlined">arrow_back</span></button>
+      <h2>My Cart</h2>
+      <button type="button" class="icon-btn" data-action="clear-cart" aria-label="Clear cart"><span class="material-symbols-outlined">delete_outline</span></button>
+    </header>
+    <main id="cartContent" class="page-body"></main>
+  </section>
+
+  <section id="page-payment" class="page flush">
+    <header class="inner-head">
+      <button type="button" class="icon-btn" data-page="cart" aria-label="Back to Cart"><span class="material-symbols-outlined">arrow_back</span></button>
+      <h2>Payment</h2>
+      <span class="material-symbols-outlined green-text">verified_user</span>
+    </header>
+    <main class="page-body">
+      <div id="paymentAmountCard"></div>
+      <section class="card pad-sm mt" aria-labelledby="deliveryLocationTitle">
+        <div class="row-between wrap">
+          <div>
+            <h3 id="deliveryLocationTitle">Delivery Location</h3>
+            <p id="deliveryLocationStatus" class="muted small mt-small" role="status">Optional: share a one-time location pin to help the restaurant and driver find you.</p>
+          </div>
+          <div class="row gap wrap">
+            <button id="useDeliveryLocationBtn" type="button" class="btn btn-outline btn-sm" data-action="use-delivery-location">Use Current Location</button>
+            <button id="clearDeliveryLocationBtn" type="button" class="btn btn-outline btn-sm" data-action="clear-delivery-location" hidden>Remove</button>
+          </div>
+        </div>
+        <p class="tiny muted mt-small">Your location is shared only if you choose it and place this order.</p>
+      </section>
+      <div id="paymentDetails" class="card pad-sm" hidden></div>
+      <h2>Choose Payment Method</h2>
+      <div class="stack-sm">
+        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="UPI" checked><span><strong>UPI</strong><br><small class="muted">Pay with any UPI app</small></span></span><span class="material-symbols-outlined primary-icon">qr_code_2</span></label>
+        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="Card Payment"><span><strong>Card Payment</strong><br><small class="muted">Visa, Mastercard, RuPay</small></span></span><span class="material-symbols-outlined muted-icon">credit_card</span></label>
+        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="Wallets"><span><strong>Wallets</strong><br><small class="muted">Paytm, PhonePe, Amazon Pay</small></span></span><span class="material-symbols-outlined muted-icon">account_balance_wallet</span></label>
+        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="Net Banking"><span><strong>Net Banking</strong><br><small class="muted">All Indian Banks</small></span></span><span class="material-symbols-outlined muted-icon">account_balance</span></label>
+        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="Cash on Delivery"><span><strong>Cash on Delivery</strong><br><small class="muted">Pay at your doorstep</small></span></span><span class="material-symbols-outlined muted-icon">payments</span></label>
+      </div>
+      <div class="secure-note">Online payment processing is not configured. UPI, card, and wallet choices are saved with the order, but no online charge is collected. Cash on Delivery is available.</div>
+      <button id="payNowBtn" type="button" class="btn btn-primary btn-block pay-btn" data-action="pay-now"><span id="payBtnLabel">Pay</span><span class="material-symbols-outlined">arrow_forward</span></button>
+    </main>
+  </section>
+
+  <section id="page-placed" class="page placed-page"><div id="placedContent"></div></section>
+
+  <section id="page-orders" class="page flush">
+    <header class="inner-head"><h2>My Orders</h2><span id="ordersActiveCount" class="link-btn">0 Active</span></header>
+    <main class="page-body"><div id="myOrdersList" class="stack-sm"></div></main>
+  </section>
+
+  <section id="page-offers" class="page flush">
+    <header class="inner-head"><h2>Offers &amp; Coupons</h2><span id="offersActiveCount" class="link-btn">0 Active</span></header>
+    <main class="page-body"><div id="offersListUser" class="stack-sm"></div></main>
+  </section>
+
+  <section id="page-profile" class="page flush">
+    <header class="inner-head"><h2>Profile</h2><button id="profileEditBtn" type="button" class="link-btn" data-action="toggle-profile-edit">Edit</button></header>
+    <main class="page-body">
+      <div id="profileCard"></div>
+      <div id="profileMenu"></div>
+      <div id="profilePanels" class="stack-sm"></div>
+      <div id="profileFormWrap"></div>
+    </main>
+  </section>
+</div>
+
+<nav id="bottomNav" class="bottom-nav" hidden aria-label="Bottom navigation">
+  <button type="button" class="bottom-nav-item active" data-page="home"><span class="material-symbols-outlined">home</span>Home</button>
+  <button type="button" class="bottom-nav-item" data-page="orders"><span class="material-symbols-outlined">receipt_long</span>Orders</button>
+  <button type="button" class="bottom-center" data-page="cart" aria-label="Open Cart"><span class="material-symbols-outlined">shopping_cart</span></button>
+  <button type="button" class="bottom-nav-item" data-page="offers"><span class="material-symbols-outlined">local_offer</span>Offers</button>
+  <button type="button" class="bottom-nav-item" data-page="profile"><span class="material-symbols-outlined">person</span>Profile</button>
+</nav>
+
+<div id="filterModal" class="modal" hidden>
+  <form id="filterForm" class="modal-card">
+    <div class="row-between"><h2>Filters</h2><button type="button" class="icon-btn" data-close-modal="filterModal"><span class="material-symbols-outlined">close</span></button></div>
+    <label>Sort restaurants by<select id="filterSort"><option value="popular">Popular</option><option value="rating">Rating</option><option value="delivery">Delivery time</option><option value="name">Name A–Z</option></select></label>
+    <label class="check-row"><input id="filterOpenOnly" type="checkbox"> Open restaurants only</label>
+    <label class="check-row"><input id="filterFavOnly" type="checkbox"> Favorites only</label>
+    <label class="check-row"><input id="filterFreeOnly" type="checkbox"> Free delivery offers</label>
+    <div class="row end gap"><button id="filterClearBtn" type="button" class="btn btn-outline">Clear</button><button type="submit" class="btn btn-primary">Apply Filters</button></div>
+  </form>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
