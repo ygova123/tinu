@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 300" role="img" aria-labelledby="title desc">
+  <title id="title">Freshly prepared food</title>
+  <desc id="desc">A colorful, freshly prepared meal served on a plate.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#ff9a38"/>
+      <stop offset="1" stop-color="#bd3900"/>
+    </linearGradient>
+    <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#fffdf8"/>
+      <stop offset="1" stop-color="#f2dfd0"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="12" stdDeviation="10" flood-color="#461b0b" flood-opacity=".28"/>
+    </filter>
+  </defs>
+  <rect width="720" height="300" rx="28" fill="url(#bg)"/>
+  <circle cx="92" cy="50" r="52" fill="#ffd5a1" opacity=".16"/>
+  <circle cx="640" cy="258" r="94" fill="#ffd5a1" opacity=".13"/>
+  <path d="M0 235c100-40 165 32 270-8s190-20 290 8 130 14 160-4v69H0Z" fill="#782800" opacity=".22"/>
+  <g filter="url(#shadow)">
+    <ellipse cx="372" cy="164" rx="202" ry="104" fill="#e9c6a9"/>
+    <ellipse cx="372" cy="151" rx="198" ry="96" fill="url(#plate)"/>
+    <ellipse cx="372" cy="151" rx="155" ry="70" fill="#f3e5d7"/>
+    <path d="M254 158c24-44 66-57 105-35 22 12 35 33 49 46 20 18 57 17 91-14-19 48-67 73-123 68-56-5-101-28-122-65Z" fill="#e96122"/>
+    <path d="M277 151c28-28 55-32 84-10 15 11 25 29 44 38 23 11 57 5 83-14-20 31-53 47-91 45-49-2-96-25-120-59Z" fill="#ffd06b"/>
+    <path d="M302 131c14-19 31-31 50-30 22 1 36 18 48 35-20 3-37 14-50 30-19-10-33-20-48-35Z" fill="#50a65a"/>
+    <path d="M388 122c17-17 42-25 64-14-2 17-11 34-28 46-12 8-24 12-36 13 10-17 10-30 0-45Z" fill="#3b8c50"/>
+    <circle cx="335" cy="157" r="8" fill="#fdf5db"/>
+    <circle cx="352" cy="166" r="7" fill="#fdf5db"/>
+    <circle cx="323" cy="173" r="6" fill="#fdf5db"/>
+    <circle cx="441" cy="163" r="7" fill="#c73520"/>
+    <circle cx="460" cy="148" r="6" fill="#c73520"/>
+    <path d="M288 115c-15-17-10-36 9-45 5 18 15 25 29 29-8 12-21 19-38 16Z" fill="#57a75b"/>
+  </g>
+  <g fill="#fff3df" opacity=".92">
+    <path d="M137 98c15-18 25-18 38 0-13 18-23 18-38 0Z"/>
+    <path d="M575 86c13-16 22-16 35 0-13 16-22 16-35 0Z"/>
+    <circle cx="140" cy="205" r="5"/>
+    <circle cx="594" cy="203" r="4"/>
+    <circle cx="555" cy="53" r="3"/>
+  </g>
+  <path d="M78 246h150" stroke="#fff3df" stroke-width="2" stroke-linecap="round" opacity=".62"/>
+  <path d="M492 246h150" stroke="#fff3df" stroke-width="2" stroke-linecap="round" opacity=".62"/>
+</svg>
