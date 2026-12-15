@@ -55,6 +55,9 @@ function isImageUrl(u) {
   u = String(u || '').trim();
   return /^(https?:\/\/|data:image\/|\/|\.\/)/i.test(u) || /\.(png|jpe?g|webp|gif|svg)(\?|$)/i.test(u);
 }
+function isValidUpiId(value) {
+  return /^[a-z0-9._-]{2,256}@[a-z0-9]{2,64}$/i.test(String(value || '').trim());
+}
 function thumbHtml(entity, cls) {
   const e = entity || {};
   const name = e.name || 'Item';
@@ -69,7 +72,8 @@ function avatarInner(person) {
   return '<span class="material-symbols-outlined">person</span>';
 }
 
-const defaultSettings = {headline:'', heroImage:'', freeAbove:0, deliveryFee:0, accepting:true, curfew:false, flash:false, loadBadges:false, groupCart:false, moods:'', supportPhone:'', supportEmail:'', supportText:''};
+const defaultSettings = {headline:'', heroDescription:'', heroButton:'', heroImage:'', freeAbove:0, deliveryFee:0, welcomeWalletAmount:100, registrationsPerDevice:0, accepting:true, curfew:false, flash:false, loadBadges:false, groupCart:false, moods:'', upiId:'', upiPayeeName:'TINU', cashOnDeliveryEnabled:true, supportPhone:'', supportEmail:'', supportText:''};
+const DEFAULT_HERO_IMAGE = 'https://images.unsplash.com/photo-1577219491135-ce391730fb2c?auto=format&fit=crop&w=1400&q=85';
 let state = {orders:[], restaurants:[], customers:[], offers:[], settings:Object.assign({}, defaultSettings)};
 let currentPage = 'home';
 let currentRestaurantId = null;
@@ -83,8 +87,15 @@ let publicListeners = [];
 let publicPollTimer = null;
 let orderListenerRef = null;
 let orderListenerHandler = null;
+let profileListenerRef = null;
+let profileListenerHandler = null;
+let profilePollTimer = null;
 let deliveryLocation = null;
 let locatingDelivery = false;
+let checkoutOrderId = '';
+let checkoutFingerprint = '';
+let selectedPaymentMethod = '';
+let paymentConfirmStartedAt = 0;
 
 function normalizeCart(raw) {
   const c = raw && typeof raw === 'object' ? raw : {};
@@ -102,8 +113,6 @@ function normalizeCart(raw) {
 }
 let cart = normalizeCart(loadJson('tinuUserCartV1', {restaurantId:'', restaurantName:'', items:[], couponCode:'', walletUsed:0}));
 let favorites = new Set(loadJson('tinuFavV1', []));
-let scheduledItems = new Set(loadJson('tinuSchedV1', []));
-let notifyOn = loadJson('tinuNotify7amV1', false) === true;
 let myOrderIds = new Set(loadJson('tinuMyOrderIdsV1', []));
 let fbDB = null;
 let fbAuth = null;
@@ -111,12 +120,15 @@ let currentUser = null;
 let guestSkip = loadSession('tinuGuestSkip', false) === true;
 let pendingWelcomeBonus = false;
 let pendingSignupData = null;
+let deferAuthEntry = false;
 let redirectAfterLogin = null;
 let uiBound = false;
 let authBusyFlag = false;
 let lastPwToggleAt = 0;
 let enteredAuthUid = null;
 let authListenerBound = false;
+let publicSettingsLoaded = false;
+const INSTALLATION_ID_KEY = 'tinuInstallationIdV1';
 const ui = {query:'', category:'All', mood:'', restTab:'menu', sort:'popular', openOnly:false, favOnly:false, freeOnly:false, walletOpen:false, showWallet:false, showSupport:false, editingProfile:false, payDetailsOpen:false, notifOpen:false, authMode:'login'};
 const firebaseConfig = {apiKey:'AIzaSyC6-Tdfhofm0Nti2tNaA1Q65WHNRHLqbhI', authDomain:'love-4db65.firebaseapp.com', databaseURL:'https://love-4db65-default-rtdb.firebaseio.com', projectId:'love-4db65', storageBucket:'love-4db65.firebasestorage.app', messagingSenderId:'314625864463', appId:'1:314625864463:web:57309a6d182fd3e23c047a', measurementId:'G-SLJBQY7RH2'};
 const DB_BASE = String(firebaseConfig.databaseURL || '').replace(/\/+$/, '');
@@ -128,7 +140,11 @@ async function getToken() {
 async function restRequest(method, path, body) {
   const token = await getToken();
   const cleanPath = String(path || '').replace(/^\/+/, '');
-  const url = DB_BASE + '/' + cleanPath + '.json' + (token ? '?auth=' + encodeURIComponent(token) : '');
+  const queryIndex = cleanPath.indexOf('?');
+  const resourcePath = queryIndex < 0 ? cleanPath : cleanPath.slice(0, queryIndex);
+  const query = queryIndex < 0 ? '' : cleanPath.slice(queryIndex + 1);
+  const authQuery = token ? (query ? '&' : '?') + 'auth=' + encodeURIComponent(token) : '';
+  const url = DB_BASE + '/' + resourcePath + '.json' + (query ? '?' + query : '') + authQuery;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
@@ -145,7 +161,15 @@ async function restRequest(method, path, body) {
   } finally { clearTimeout(timer); }
 }
 function restGet(path) { return restRequest('GET', path); }
+function restGetOrdersForUser(userId) {
+  const query = new URLSearchParams({orderBy:'"userId"', equalTo:JSON.stringify(String(userId))});
+  return restGet('orders?' + query.toString());
+}
 function restSet(path, obj) { return restRequest('PUT', path, obj); }
+function isRegistrationRuleDenied(error) {
+  const message = String(error && (error.code || error.message) || error);
+  return /PERMISSION_DENIED|permission denied|failed \(401\)|failed \(403\)/i.test(message);
+}
 
 function showToast(msg) {
   const t = $('#toast'); if (!t) return;
@@ -156,7 +180,6 @@ function openModal(id) { const m = document.getElementById(id); if (m) m.hidden 
 function closeModal(id) { const m = document.getElementById(id); if (m) m.hidden = true; }
 function saveCart() { saveJson('tinuUserCartV1', cart); }
 function saveFavs() { saveJson('tinuFavV1', Array.from(favorites)); }
-function saveScheduled() { saveJson('tinuSchedV1', Array.from(scheduledItems)); }
 function assertDb() { if (!fbAuth || !fbAuth.currentUser) throw new Error('Please sign in first.'); }
 function cleanRecord(r) {
   const c = Object.assign({}, r);
@@ -168,6 +191,57 @@ function cleanRecord(r) {
 function keyFor(r) {
   const raw = String((r && r._key) || (r && r.id) || uid('x'));
   return raw.replace(/[.#$[\]\/\s]/g, '_');
+}
+function getInstallationId() {
+  let id;
+  try { id = localStorage.getItem(INSTALLATION_ID_KEY); }
+  catch (e) { throw new Error('Enable browser storage to apply the registration limit.'); }
+  if (id && /^[a-f0-9]{32}$/.test(id)) return id;
+  if (!window.crypto || !window.crypto.getRandomValues) throw new Error('Secure browser storage is unavailable; the registration limit cannot be checked.');
+  const bytes = new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  id = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  try { localStorage.setItem(INSTALLATION_ID_KEY, id); }
+  catch (e) { throw new Error('Enable browser storage to apply the registration limit.'); }
+  return id;
+}
+async function claimRegistrationSlot(user) {
+  const limit = Math.max(0, Math.floor(Number(state.settings.registrationsPerDevice || 0)));
+  if (!limit) return;
+  if (!publicSettingsLoaded) throw new Error('Registration settings have not loaded. Refresh and try again.');
+  const basePath = 'registrationClaims/' + getInstallationId();
+  for (let slot = 1; slot <= limit; slot++) {
+    const path = basePath + '/' + slot;
+    const claim = {};
+    claim[user.uid] = true;
+    try {
+      await restSet(path, claim);
+      return;
+    } catch (restError) {
+      if (fbDB) {
+        try {
+          await fbDB.ref(path).set(claim);
+          return;
+        } catch (sdkError) {
+          if (isRegistrationRuleDenied(sdkError)) continue;
+          console.warn('Registration claim failed', sdkError);
+          throw new Error('Could not verify the browser registration limit. Publish the updated Firebase rules and save admin settings.');
+        }
+      }
+      if (isRegistrationRuleDenied(restError)) continue;
+      console.warn('Registration claim failed', restError);
+      throw new Error('Could not verify the browser registration limit. Publish the updated Firebase rules and save admin settings.');
+    }
+  }
+  throw new Error('This browser has reached its account registration limit. If this seems wrong, ask the admin to publish the rules and save settings.');
+}
+async function removeUnclaimedAccount(user) {
+  try { await user.delete(); }
+  catch (e) {
+    console.error('Could not remove account blocked by registration limit', e);
+    try { await fbAuth.signOut(); } catch (signOutError) { console.error('Could not sign out blocked account', signOutError); }
+    throw new Error('The registration limit blocked this account, but Firebase could not remove it automatically. Contact support before trying again.');
+  }
 }
 async function saveProfileRecord(rec) {
   assertDb();
@@ -231,6 +305,8 @@ function normOrder(o, key) {
   const items = normItems(o.items || o.orderItems || o.cartItems || []);
   const totalRaw = o.total !== undefined ? o.total : (o.amount !== undefined ? o.amount : o.grandTotal);
   const tpRaw = o.totalPayable !== undefined ? o.totalPayable : (o.payableAmount !== undefined ? o.payableAmount : o.grandTotal);
+  const payment = String(o.payment || o.paymentMethod || 'Paid');
+  const legacyPaymentStatus = /cash/i.test(payment) ? 'cash_on_delivery' : ((Number(tpRaw) === 0 && Number(o.walletUsed || 0) > 0) ? 'paid' : 'legacy_unknown');
   return {
     _key: key,
     id: String(o.id || o.orderId || key),
@@ -251,7 +327,14 @@ function normOrder(o, key) {
     discount: Number(o.discount || 0),
     walletUsed: Number(o.walletUsed || 0),
     couponCode: String(o.couponCode || ''),
-    payment: String(o.payment || o.paymentMethod || 'Paid'),
+    payment: payment,
+    paymentMethod: String(o.paymentMethod || payment),
+    paymentStatus: String(o.paymentStatus || legacyPaymentStatus).toLowerCase(),
+    paymentOrderRef: String(o.paymentOrderRef || o.paymentReference || ''),
+    paymentUpiId: String(o.paymentUpiId || ''),
+    paymentPayeeName: String(o.paymentPayeeName || ''),
+    paymentReviewedAt: String(o.paymentReviewedAt || o.paymentVerifiedAt || ''),
+    paymentReviewedBy: String(o.paymentReviewedBy || o.paymentVerifiedBy || ''),
     stage: stageKey(o.stage || o.status),
     pin: String(o.pin || o.otp || ''),
     creditIssued: !!o.creditIssued,
@@ -270,6 +353,9 @@ function normRestaurant(o, key) {
       name: String(it.name || it.title || 'Item'),
       category: String(it.category || it.type || ''),
       price: Number(it.price || 0),
+      description: String(it.description || it.desc || ''),
+      rating: it.rating !== undefined && it.rating !== null && it.rating !== '' ? Number(it.rating) : null,
+      prepTime: String(it.prepTime || it.preparationTime || ''),
       stock: !(it.stock === false || it.inStock === false),
       image: String(it.image || it.img || it.photo || ''),
       emoji: String(it.emoji || it.icon || inferEmoji((it.name || '') + (it.category || '')))
@@ -291,6 +377,8 @@ function normRestaurant(o, key) {
     name: String(o.name || o.title || 'Restaurant'),
     cuisine: String(o.cuisine || o.category || 'Multi-cuisine'),
     area: String(o.area || o.location || ''),
+    address: String(o.address || o.fullAddress || ''),
+    phone: String(o.phone || o.contactPhone || ''),
     image: String(o.image || o.img || o.photo || ''),
     emoji: String(o.emoji || inferEmoji(o.name || '')),
     open: !closed,
@@ -345,9 +433,13 @@ function normSettings(s) {
   s = s && typeof s === 'object' ? s : {};
   return {
     headline: String(s.headline || ''),
+    heroDescription: String(s.heroDescription || ''),
+    heroButton: String(s.heroButton || ''),
     heroImage: String(s.heroImage || s.heroImg || ''),
     freeAbove: Number(s.freeAbove !== undefined ? s.freeAbove : (s.freeDeliveryThreshold || 0)),
     deliveryFee: Number(s.deliveryFee !== undefined ? s.deliveryFee : (s.standardDeliveryFee || 0)),
+    welcomeWalletAmount: Math.max(0, Number(s.welcomeWalletAmount !== undefined ? s.welcomeWalletAmount : 100) || 0),
+    registrationsPerDevice: Math.max(0, Math.floor(Number(s.registrationsPerDevice || 0))),
     accepting: s.accepting !== false,
     curfew: !!s.curfew,
     flash: !!s.flash,
@@ -356,7 +448,10 @@ function normSettings(s) {
     moods: String(s.moods || ''),
     supportPhone: String(s.supportPhone || s.supportNumber || ''),
     supportEmail: String(s.supportEmail || ''),
-    supportText: String(s.supportText || '')
+    supportText: String(s.supportText || ''),
+    upiId: String(s.upiId || ''),
+    upiPayeeName: String(s.upiPayeeName || 'TINU'),
+    cashOnDeliveryEnabled: s.cashOnDeliveryEnabled !== false
   };
 }
 function applyState(raw) {
@@ -419,7 +514,7 @@ async function ensureUserProfile(user) {
     phone: extra.phone || '',
     address: '',
     image: extra.image || user.photoURL || '',
-    wallet: pendingWelcomeBonus ? 100 : 0,
+    wallet: pendingWelcomeBonus ? state.settings.welcomeWalletAmount : 0,
     role: 'customer', status: 'active',
     createdAt: new Date().toISOString()
   };
@@ -431,7 +526,7 @@ async function ensureUserProfile(user) {
   saveJson('tinuProfileKeyV1', profileKey);
   try {
     await restSet('users/' + user.uid, cleanRecord(rec));
-    if (pendingWelcomeBonus) showToast('Welcome! ₹100 wallet bonus added.');
+    if (pendingWelcomeBonus && state.settings.welcomeWalletAmount > 0) showToast('Welcome! ' + money(state.settings.welcomeWalletAmount) + ' wallet bonus added.');
   } catch (e) {
     console.warn('Profile create failed', e);
     setError('Profile could not be saved to Firebase. Check rules/internet.');
@@ -483,6 +578,7 @@ async function loadPublicData() {
     state.restaurants = entries(val('restaurants')).map(p => normRestaurant(p[1], p[0]));
     state.offers = entries(val('offers')).map(p => normOffer(p[1], p[0]));
     state.settings = normSettings(val('appSettings') || {});
+    publicSettingsLoaded = results[nodes.indexOf('appSettings')].status === 'fulfilled';
     publicLoaded = true;
     if (failed.length) {
       setError('Could not load: ' + failed.join(', ') + '. Check Firebase rules, then Retry.');
@@ -513,7 +609,7 @@ function attachPublicRealtime() {
   const fields = {
     restaurants: value => { state.restaurants = entries(value).map(p => normRestaurant(p[1], p[0])); },
     offers: value => { state.offers = entries(value).map(p => normOffer(p[1], p[0])); },
-    appSettings: value => { state.settings = normSettings(value || {}); }
+    appSettings: value => { state.settings = normSettings(value || {}); publicSettingsLoaded = true; }
   };
   Object.keys(fields).forEach(node => {
     const ref = fbDB.ref(node);
@@ -537,14 +633,16 @@ function attachPublicRealtime() {
 async function loadOrdersForUser() {
   if (!currentUser) return;
   try {
-    const data = await restGet('orders');
+    const data = fbDB
+      ? (await fbDB.ref('orders').orderByChild('userId').equalTo(currentUser.uid).once('value')).val()
+      : await restGetOrdersForUser(currentUser.uid);
     state.orders = entries(data).map(p => normOrder(p[1], p[0]));
   } catch (e) {
     console.warn(e);
     if (fbDB) {
       try {
-        const snap = await fbDB.ref('orders').once('value');
-        state.orders = entries(snap.val()).map(p => normOrder(p[1], p[0]));
+        const data = await restGetOrdersForUser(currentUser.uid);
+        state.orders = entries(data).map(p => normOrder(p[1], p[0]));
         return;
       } catch (e2) { console.warn(e2); }
     }
@@ -560,7 +658,7 @@ function attachOrderRealtime(user) {
   detachOrderRealtime();
   if (!fbDB || !user) return;
   const uid = user.uid;
-  orderListenerRef = fbDB.ref('orders');
+  orderListenerRef = fbDB.ref('orders').orderByChild('userId').equalTo(uid);
   orderListenerHandler = snap => {
     if (!currentUser || currentUser.uid !== uid) return;
     state.orders = entries(snap.val()).map(p => normOrder(p[1], p[0]));
@@ -571,6 +669,54 @@ function attachOrderRealtime(user) {
   orderListenerRef.on('value', orderListenerHandler, err => {
     console.warn('Firebase order listener failed', err);
     setError('Live order updates failed. Check Firebase rules, then Retry.');
+  });
+}
+function applyLiveUserProfile(uid, value) {
+  if (!currentUser || currentUser.uid !== uid || !value || typeof value !== 'object') return;
+  const updated = normCustomer(Object.assign({}, value, {id:uid}), uid);
+  upsertProfileState(updated);
+  profile = updated;
+  profileKey = uid;
+  phoneKey = updated.phone || phoneKey;
+  clampWallet();
+  renderHomeAvatar();
+  renderNotifications();
+  renderCart();
+  renderPayment();
+  if (currentPage === 'payment-detail') renderPaymentDetail();
+  if (currentPage === 'placed') renderPlaced();
+  if (currentPage === 'orders') renderMyOrders();
+  if (!ui.editingProfile) renderProfile();
+}
+async function refreshUserProfile(uid) {
+  if (!currentUser || currentUser.uid !== uid || document.hidden) return;
+  try {
+    applyLiveUserProfile(uid, await restGet('users/' + uid));
+  } catch (e) {
+    console.warn('Wallet/profile refresh failed', e);
+    setError('Could not refresh your wallet balance. Check your connection and retry.');
+  }
+}
+function detachUserProfileRealtime() {
+  if (profileListenerRef && profileListenerHandler) profileListenerRef.off('value', profileListenerHandler);
+  profileListenerRef = null;
+  profileListenerHandler = null;
+  clearInterval(profilePollTimer);
+  profilePollTimer = null;
+}
+function attachUserProfileRealtime(user) {
+  detachUserProfileRealtime();
+  if (!user) return;
+  const uid = user.uid;
+  if (!fbDB) {
+    profilePollTimer = setInterval(() => refreshUserProfile(uid), 15000);
+    return;
+  }
+  profileListenerRef = fbDB.ref('users/' + uid);
+  profileListenerHandler = snap => applyLiveUserProfile(uid, snap.val());
+  profileListenerRef.on('value', profileListenerHandler, err => {
+    console.warn('Firebase live wallet/profile listener failed', err);
+    setError('Live wallet updates failed. Check Firebase rules, then retry.');
   });
 }
 async function loadAllData() {
@@ -584,7 +730,7 @@ async function loadAllData() {
 async function refreshOrders() {
   if (fbDB || !currentUser || document.hidden) return;
   try {
-    const data = await restGet('orders');
+    const data = await restGetOrdersForUser(currentUser.uid);
     state.orders = entries(data).map(p => normOrder(p[1], p[0]));
     if (currentPage === 'orders') renderMyOrders();
     if (currentPage === 'placed') renderPlaced();
@@ -607,7 +753,11 @@ function authErrorMsg(e) {
 }
 async function enterAfterLogin(user) {
   if (!user) return;
-  if (enteredAuthUid && enteredAuthUid !== user.uid) detachOrderRealtime();
+  if (enteredAuthUid && enteredAuthUid !== user.uid) {
+    detachOrderRealtime();
+    detachUserProfileRealtime();
+    profile = null;
+  }
   const alreadyEntered = enteredAuthUid === user.uid;
   enteredAuthUid = user.uid;
   currentUser = user;
@@ -621,16 +771,19 @@ async function enterAfterLogin(user) {
   try { await ensureUserProfile(user); } catch (e) { console.warn(e); }
   try { await loadOrdersForUser(); } catch (e) { console.warn(e); }
   attachOrderRealtime(user);
+  attachUserProfileRealtime(user);
   try { renderAllUser(); } catch (e) { console.warn(e); }
   try { showPage(currentPage || 'home'); } catch (e) { console.warn(e); }
 }
 async function handleAuthState(user) {
   currentUser = user || null;
   if (user) {
+    if (deferAuthEntry) return;
     enterAfterLogin(user);
     return;
   }
   detachOrderRealtime();
+  detachUserProfileRealtime();
   enteredAuthUid = null;
   profile = null;
   state.orders = [];
@@ -665,10 +818,23 @@ function initFirebase() {
   }
   loadPublicData().then(attachPublicRealtime);
 }
+function renderLoginSettings() {
+  const amount = $('#loginWelcomeAmount');
+  if (amount) amount.textContent = money(state.settings.welcomeWalletAmount);
+  const sub = $('#authSub');
+  if (sub && ui.authMode === 'signup') sub.textContent = 'Create your TINU account and get ' + money(state.settings.welcomeWalletAmount) + ' wallet credit';
+  const policyNotice = $('#registrationPolicyNotice');
+  if (policyNotice) {
+    const limit = Math.max(0, Math.floor(Number(state.settings.registrationsPerDevice || 0)));
+    policyNotice.hidden = ui.authMode !== 'signup' || !limit;
+    policyNotice.textContent = limit ? 'New accounts are limited to ' + limit + ' per browser profile.' : '';
+  }
+}
 function renderLoginHero() {
   const img = document.getElementById('loginHeroImg');
+  renderLoginSettings();
   if (!img) return;
-  const src = state.settings.heroImage || ((state.restaurants.find(r => isImageUrl(r.image)) || {}).image || '');
+  const src = state.settings.heroImage || DEFAULT_HERO_IMAGE;
   if (src && isImageUrl(src)) { img.src = src; img.hidden = false; } else { img.hidden = true; }
 }
 function showPage(page) {
@@ -683,6 +849,7 @@ function showPage(page) {
   else if (page === 'restaurant') renderRestaurantDetail();
   else if (page === 'cart') renderCart();
   else if (page === 'payment') renderPayment();
+  else if (page === 'payment-detail') renderPaymentDetail();
   else if (page === 'placed') renderPlaced();
   else if (page === 'orders') renderMyOrders();
   else if (page === 'offers') renderOffersUser();
@@ -697,11 +864,12 @@ function emptyState(icon, title, text, btn) {
 }
 function renderAllUser() {
   renderLoginHero(); renderHomeAvatar(); renderNotifications(); renderHome(); renderRestaurantDetail();
-  renderCart(); renderPayment(); renderPlaced(); renderMyOrders(); renderOffersUser(); renderProfile();
+  renderCart(); renderPayment(); renderPaymentDetail(); renderPlaced(); renderMyOrders(); renderOffersUser(); renderProfile();
 }
 function renderPublicUpdates() {
   renderLoginHero(); renderHomeAvatar(); renderNotifications();
   renderHome(); renderRestaurantDetail(); renderCart(); renderPayment(); renderOffersUser();
+  if (currentPage === 'payment-detail') renderPaymentDetail();
   if (currentPage === 'placed') renderPlaced();
   if (currentPage === 'orders') renderMyOrders();
   if (!ui.editingProfile) renderProfile();
@@ -710,9 +878,17 @@ function renderHomeAvatar() {
   const b = $('#homeAvatarBtn'); if (b) b.innerHTML = avatarInner(profile);
   const c = $('#closedAvatar'); if (c) c.innerHTML = avatarInner(profile);
 }
+function isCurfewActive() {
+  const hour = new Date().getHours();
+  return !!state.settings.curfew && (hour >= 23 || hour < 7);
+}
+function isOrderingPaused() {
+  return state.settings.accepting === false || isCurfewActive();
+}
 function isClosed() {
   if (!publicLoaded) return false;
   if (state.settings.accepting === false) return true;
+  if (isCurfewActive()) return true;
   return state.restaurants.length > 0 && state.restaurants.every(r => !r.open);
 }
 function updateClosedCountdown() {
@@ -726,12 +902,6 @@ function updateClosedCountdown() {
   const m = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
   const s = String(diff % 60).padStart(2, '0');
   el.textContent = h + 'h ' + m + 'm ' + s + 's';
-}
-function renderClosedNotify() {
-  const b = $('#closedNotifyBtn'); if (!b) return;
-  b.classList.toggle('is-on', notifyOn);
-  const icon = $('#closedNotifyIcon'); if (icon) icon.textContent = notifyOn ? 'check_circle' : 'notifications_active';
-  const label = $('#closedNotifyLabel'); if (label) label.textContent = notifyOn ? 'Alert Set for 7:00 AM' : 'Notify Me at 7:00 AM';
 }
 function renderNotifications() {
   const box = $('#notifPanel'); if (!box) return;
@@ -786,12 +956,21 @@ function renderHome() {
   const closedWrap = $('#closedWrap');
   if (openWrap) openWrap.hidden = closed;
   if (closedWrap) closedWrap.hidden = !closed;
-  if (closed) { renderClosedNotify(); renderClosedItems(); updateClosedCountdown(); return; }
+  if (closed) {
+    const paused = state.settings.accepting === false;
+    const curfew = isCurfewActive();
+    setText('#closedTitle', paused ? 'Ordering Is Temporarily Paused' : 'All Kitchens Are Resting');
+    setText('#closedMessage', paused ? 'Online ordering is paused by the TINU team. Please check back soon.' : (curfew ? 'Our kitchens are resting for the night and reopen at 7:00 AM.' : 'Our partner chefs have wrapped up for the night. Fresh kitchens reopen at 7:00 AM sharp.'));
+    renderClosedItems(); updateClosedCountdown(); return;
+  }
   const heroTitle = $('#heroTitle');
   if (heroTitle) heroTitle.textContent = state.settings.headline || 'Craving Something Delicious?';
+  setText('#heroDescription', state.settings.heroDescription || 'Freshly prepared by kitchens near you.');
+  setText('#heroButtonLabel', state.settings.heroButton || 'Order Now');
   const hi = $('#heroImg'), he = $('#heroEmoji');
   if (hi) {
-    if (state.settings.heroImage && isImageUrl(state.settings.heroImage)) { hi.src = state.settings.heroImage; hi.hidden = false; if (he) he.hidden = true; }
+    const heroImage = state.settings.heroImage || DEFAULT_HERO_IMAGE;
+    if (isImageUrl(heroImage)) { hi.src = heroImage; hi.hidden = false; if (he) he.hidden = true; }
     else { hi.hidden = true; if (he) he.hidden = false; }
   }
   const catMap = new Map();
@@ -825,21 +1004,22 @@ function renderHome() {
     const loadHtml = loadText ? pill(loadText, loadTone) : '';
     const closedHtml = !r.open ? pill('Closed', 'red') : '';
     const promoHtml = r.promoText ? '<span class="pill peach">' + esc(r.promoText) + '</span>' : '';
-    const meta = esc(r.cuisine) + (r.deliveryTime ? ' • ' + esc(r.deliveryTime) : (r.area ? ' • ' + esc(r.area) : ''));
-    return '<article class="user-rest-card ' + (r.open ? '' : 'is-closed') + '" data-action="open-restaurant" data-id="' + esc(r.id) + '">' + thumbHtml(r, 'home-thumb') + '<div class="rest-meta"><div class="row gap">' + ratingHtml + loadHtml + closedHtml + '</div><h3>' + esc(r.name) + '</h3><p class="muted small">' + meta + '</p></div><div class="rest-side"><button type="button" class="icon-btn fav-btn ' + (fav ? 'active' : '') + '" data-action="toggle-fav" data-id="' + esc(r.id) + '" aria-label="Favorite"><span class="material-symbols-outlined">' + (fav ? 'favorite' : 'favorite_border') + '</span></button>' + promoHtml + '</div></article>';
+    const details = [
+      r.cuisine ? '<span><span class="material-symbols-outlined" aria-hidden="true">restaurant</span>' + esc(r.cuisine) + '</span>' : '',
+      r.deliveryTime ? '<span><span class="material-symbols-outlined" aria-hidden="true">schedule</span>' + esc(r.deliveryTime) + '</span>' : '',
+      r.area ? '<span><span class="material-symbols-outlined" aria-hidden="true">location_on</span>' + esc(r.area) + '</span>' : ''
+    ].filter(Boolean).join('');
+    return '<article class="user-rest-card ' + (r.open ? '' : 'is-closed') + '" data-action="open-restaurant" data-id="' + esc(r.id) + '">' + thumbHtml(r, 'home-thumb') + '<div class="rest-meta"><div class="row gap">' + ratingHtml + loadHtml + closedHtml + '</div><h3>' + esc(r.name) + '</h3><div class="rest-card-details">' + details + '</div>' + (r.description ? '<p class="rest-description">' + esc(r.description) + '</p>' : '') + '</div><div class="rest-side"><button type="button" class="icon-btn fav-btn ' + (fav ? 'active' : '') + '" data-action="toggle-fav" data-id="' + esc(r.id) + '" aria-label="Favorite"><span class="material-symbols-outlined">' + (fav ? 'favorite' : 'favorite_border') + '</span></button>' + promoHtml + '</div></article>';
   }).join('') : emptyState('storefront', 'No restaurants found', 'Restaurants added by the admin in Firebase will appear here.', '<button type="button" class="btn btn-primary btn-sm" data-action="clear-home-filters">Clear Filters</button>');
 }
 function renderClosedItems() {
   const box = $('#closedItems'); if (!box) return;
-  renderClosedNotify();
   const entriesList = [];
   state.restaurants.forEach(r => r.items.filter(i => i.stock).forEach(i => entriesList.push({r:r, i:i})));
   box.innerHTML = entriesList.length ? entriesList.slice(0, 2).map(entry => {
     const r = entry.r, i = entry.i;
-    const key = r.id + '|' + i.id;
-    const sch = scheduledItems.has(key);
-    return '<div class="closed-item">' + thumbHtml(i, 'closed-thumb') + '<div class="closed-item-meta"><h3>' + esc(i.name) + '</h3><p>' + esc(r.name) + ' • ' + money(i.price) + '</p></div><button type="button" class="btn ' + (sch ? 'btn-scheduled' : 'btn-primary') + ' btn-sm" data-action="schedule-item" data-rest="' + esc(r.id) + '" data-item="' + esc(i.id) + '">' + (sch ? 'Scheduled' : 'Schedule') + '</button></div>';
-  }).join('') : '<p class="muted small">No menu items available to pre-order right now.</p>';
+    return '<div class="closed-item">' + thumbHtml(i, 'closed-thumb') + '<div class="closed-item-meta"><h3>' + esc(i.name) + '</h3><p>' + esc(r.name) + ' • ' + money(i.price) + '</p></div><span class="pill peach">From 7:00 AM</span></div>';
+  }).join('') : '<p class="muted small">Menu picks will appear here when kitchens have items available.</p>';
   updateClosedCountdown();
 }
 function cartQtyFor(restId, itemId) {
@@ -883,7 +1063,12 @@ function renderRestaurantDetail() {
   if (ui.restTab === 'menu') {
     tabHtml = r.items.length ? '<div class="stack-sm">' + r.items.map(i => {
       const q = cartQtyFor(r.id, i.id);
-      return '<article class="menu-item-card">' + thumbHtml(i, 'menu-thumb') + '<div class="closed-item-meta"><h3>' + esc(i.name) + '</h3><p>' + esc(i.category || 'Menu item') + '</p><strong class="small">' + money(i.price) + '</strong></div><div class="stepper"><button type="button" data-action="cart-step" data-rest="' + esc(r.id) + '" data-item="' + esc(i.id) + '" data-delta="-1" ' + (q <= 0 ? 'disabled' : '') + ' aria-label="Decrease"><span class="material-symbols-outlined" style="font-size:16px">remove</span></button><span class="qty">' + q + '</span><button type="button" class="plus" data-action="cart-step" data-rest="' + esc(r.id) + '" data-item="' + esc(i.id) + '" data-delta="1" ' + ((!r.open || !i.stock) ? 'disabled' : '') + ' aria-label="Increase"><span class="material-symbols-outlined" style="font-size:16px">add</span></button></div></article>';
+      const meta = [
+        i.category ? '<span><span class="material-symbols-outlined" aria-hidden="true">restaurant_menu</span>' + esc(i.category) + '</span>' : '',
+        i.prepTime ? '<span><span class="material-symbols-outlined" aria-hidden="true">schedule</span>' + esc(i.prepTime) + '</span>' : '',
+        i.rating !== null && !isNaN(Number(i.rating)) ? '<span><span class="material-symbols-outlined star-icon" aria-hidden="true">star</span>' + Number(i.rating).toFixed(1) + '</span>' : ''
+      ].filter(Boolean).join('');
+      return '<article class="menu-item-card">' + thumbHtml(i, 'menu-thumb') + '<div class="menu-card-copy"><h3>' + esc(i.name) + '</h3>' + (meta ? '<div class="menu-card-meta">' + meta + '</div>' : '') + (i.description ? '<p class="item-description">' + esc(i.description) + '</p>' : '') + '<strong class="menu-card-price">' + money(i.price) + '</strong></div><div class="stepper"><button type="button" data-action="cart-step" data-rest="' + esc(r.id) + '" data-item="' + esc(i.id) + '" data-delta="-1" ' + (q <= 0 ? 'disabled' : '') + ' aria-label="Decrease"><span class="material-symbols-outlined" style="font-size:16px">remove</span></button><span class="qty">' + q + '</span><button type="button" class="plus" data-action="cart-step" data-rest="' + esc(r.id) + '" data-item="' + esc(i.id) + '" data-delta="1" ' + ((!r.open || !i.stock) ? 'disabled' : '') + ' aria-label="Increase"><span class="material-symbols-outlined" style="font-size:16px">add</span></button></div></article>';
     }).join('') + '</div>' : emptyState('restaurant_menu', 'No menu items yet', 'This restaurant has no dishes in Firebase yet.');
   } else if (ui.restTab === 'reviews') {
     tabHtml = r.reviews.length ? '<div class="stack-sm">' + r.reviews.map(rv => {
@@ -891,7 +1076,8 @@ function renderRestaurantDetail() {
       return '<div class="card pad-sm"><div class="row-between"><strong>' + esc(rv.name) + '</strong><span class="small primary">' + esc(stars) + '</span></div><p class="muted small mt-small">' + esc(rv.text) + '</p>' + (rv.date ? '<p class="muted small">' + esc(rv.date) + '</p>' : '') + '</div>';
     }).join('') + '</div>' : emptyState('rate_review', 'No reviews yet', 'Reviews from Firebase will appear here.');
   } else {
-    tabHtml = '<div class="card pad-sm stack-sm"><p>' + esc(r.description || 'No description added by the restaurant yet.') + '</p><div class="bill-row"><span>Cuisine</span><strong>' + esc(r.cuisine) + '</strong></div><div class="bill-row"><span>Area</span><strong>' + esc(r.area || '—') + '</strong></div><div class="bill-row"><span>Status</span><strong>' + (r.open ? 'Open' : 'Closed') + '</strong></div><div class="bill-row"><span>Hours</span><strong>' + esc(r.hours || '—') + '</strong></div><div class="bill-row"><span>Delivery fee</span><strong>' + money(state.settings.deliveryFee || 0) + (state.settings.freeAbove > 0 ? ' • Free above ' + money(state.settings.freeAbove) : '') + '</strong></div></div>';
+    const map = mapsUrl(r);
+    tabHtml = '<div class="card pad-sm stack-sm"><p>' + esc(r.description || 'No description added by the restaurant yet.') + '</p><div class="bill-row"><span>Cuisine</span><strong>' + esc(r.cuisine) + '</strong></div><div class="bill-row"><span>Area</span><strong>' + esc(r.area || '—') + '</strong></div><div class="bill-row"><span>Address</span><strong>' + esc(r.address || '—') + '</strong></div>' + (map ? '<a class="loc-line" href="' + esc(map) + '" target="_blank" rel="noopener">View location in Maps</a>' : '') + (r.phone ? '<div class="bill-row"><span>Contact</span><a href="' + esc(telHref(r.phone)) + '">' + esc(r.phone) + '</a></div>' : '') + '<div class="bill-row"><span>Status</span><strong>' + (r.open ? 'Open' : 'Closed') + '</strong></div><div class="bill-row"><span>Hours</span><strong>' + esc(r.hours || '—') + '</strong></div><div class="bill-row"><span>Delivery fee</span><strong>' + money(state.settings.deliveryFee || 0) + (state.settings.freeAbove > 0 ? ' • Free above ' + money(state.settings.freeAbove) : '') + '</strong></div></div>';
   }
   const ratingPill = (r.rating !== null && r.rating !== undefined && !isNaN(Number(r.rating)))
     ? '<span class="rating-pill"><span class="material-symbols-outlined star-icon">star</span>' + Number(r.rating).toFixed(1) + (r.reviewsCount ? ' (' + r.reviewsCount + '+ reviews)' : '') + '</span>' : '';
@@ -953,6 +1139,10 @@ function calcBill() {
 function clampWallet() { cart.walletUsed = calcBill().walletUsed; }
 function setCartQty(restaurant, item, delta) {
   if (!restaurant || !item) return;
+  if (delta > 0 && isOrderingPaused()) {
+    showToast(isCurfewActive() ? 'Ordering is closed overnight. Kitchens reopen at 7:00 AM.' : 'Ordering is temporarily paused. Please try again later.');
+    return;
+  }
   if (delta > 0 && cart.items.length && cart.restaurantId !== restaurant.id) {
     if (!confirm('Your cart has items from another restaurant. Replace cart with ' + restaurant.name + ' items?')) return;
     cart = {restaurantId:'', restaurantName:'', items:[], couponCode:'', walletUsed:0};
@@ -1019,10 +1209,11 @@ function renderCart() {
   }
   const walletHtml = '<section class="wallet-card"><div class="row-between"><div class="row gap"><span class="wallet-icon"><span class="material-symbols-outlined">account_balance_wallet</span></span><span><strong>TINU Wallet</strong><br><small class="muted">Available balance: ' + money(walletBalance()) + '</small></span></div><button type="button" class="btn btn-outline btn-sm" data-action="toggle-wallet">' + (ui.walletOpen ? 'Cancel' : 'Use') + '</button></div>' + walletBox + '</section>';
   const walletRow = bill.walletUsed > 0 ? '<div class="bill-row wallet"><span>TINU Wallet Used</span><span>-' + money(bill.walletUsed) + '</span></div>' : '';
-  const orderingPaused = state.settings.accepting === false;
+  const orderingPaused = isOrderingPaused();
+  const pausedLabel = isCurfewActive() ? 'Closed Until 7:00 AM' : 'Ordering Paused';
   box.innerHTML = banner + '<div class="stack-sm">' + itemsHtml + '</div>' + couponRow + walletHtml +
     '<div class="bill-card"><div class="bill-row"><span>Item Total</span><span>' + money(bill.subtotal) + '</span></div><div class="bill-row"><span>Delivery Fee</span><span>' + money(bill.delivery) + '</span></div><div class="bill-row discount"><span>Discount</span><span>-' + money(bill.discount) + '</span></div>' + walletRow + '<div class="bill-row bill-total"><span>Total</span><span>' + money(bill.grand) + '</span></div></div>' +
-    '<button type="button" class="btn btn-primary btn-block proceed-btn" data-action="go-payment" ' + (orderingPaused ? 'disabled' : '') + '>' + (orderingPaused ? 'Ordering Paused' : (bill.grand === 0 ? 'Place Order with Wallet' : 'Proceed to Payment')) + ' <span class="material-symbols-outlined">arrow_forward</span></button>';
+    '<button type="button" class="btn btn-primary btn-block proceed-btn" data-action="go-payment" ' + (orderingPaused ? 'disabled' : '') + '>' + (orderingPaused ? pausedLabel : (bill.grand === 0 ? 'Place Order with Wallet' : 'Proceed to Payment')) + ' <span class="material-symbols-outlined">arrow_forward</span></button>';
 }
 function renderDeliveryLocation() {
   const status = $('#deliveryLocationStatus');
@@ -1077,30 +1268,120 @@ function applyWalletAmount(raw) {
   const bill = calcBill();
   let amt = Number(raw || 0);
   if (isNaN(amt)) amt = 0;
-  if (amt > 0 && walletBalance() <= 0) { showToast('No wallet balance yet. New accounts get ₹100 wallet bonus at signup.'); return; }
+  if (amt > 0 && walletBalance() <= 0) { showToast('No wallet balance yet. New accounts get ' + money(state.settings.welcomeWalletAmount) + ' wallet credit at signup.'); return; }
   amt = Math.max(0, Math.min(bill.beforeWallet, walletBalance(), Math.floor(amt)));
   cart.walletUsed = amt;
   saveCart();
   renderCart();
   showToast(amt > 0 ? ('Wallet ₹' + amt + ' applied.') : 'Wallet amount cleared.');
 }
+function ensureCheckoutOrderId(bill) {
+  const fingerprint = JSON.stringify([cart.restaurantId, cart.items.map(i => [i.id, i.qty, i.price]), bill.grand]);
+  if (fingerprint !== checkoutFingerprint || !checkoutOrderId) {
+    const suffix = String(Math.floor(1000 + Math.random() * 9000));
+    checkoutOrderId = '#TINU' + String(Date.now()).slice(-6) + suffix;
+    checkoutFingerprint = fingerprint;
+  }
+  return checkoutOrderId;
+}
+function buildUpiUri(app, amount) {
+  const orderId = ensureCheckoutOrderId(calcBill());
+  const orderRef = orderId.slice(-4);
+  const params = new URLSearchParams({
+    pa:state.settings.upiId.trim(),
+    pn:state.settings.upiPayeeName || 'TINU',
+    am:Number(amount).toFixed(2),
+    cu:'INR',
+    tn:'TINU order ' + orderRef,
+    tr:orderId.replace(/[^A-Za-z0-9]/g, '').slice(-20)
+  }).toString();
+  if (app === 'Google Pay') return 'tez://upi/pay?' + params;
+  if (app === 'PhonePe') return 'phonepe://pay?' + params;
+  if (app === 'Paytm') return 'paytmmp://pay?' + params;
+  return 'upi://pay?' + params;
+}
+function renderUpiQr(uri) {
+  const box = $('#upiQrCode');
+  if (!box) return;
+  box.innerHTML = '';
+  if (typeof QRCode === 'undefined') {
+    box.textContent = 'QR rendering is unavailable in this browser. Use a UPI app button or copy the UPI ID.';
+    return;
+  }
+  new QRCode(box, {text:uri, width:220, height:220, colorDark:'#261812', colorLight:'#ffffff', correctLevel:QRCode.CorrectLevel.M});
+}
+function availablePaymentMethods(bill) {
+  const methods = [];
+  if (bill.grand > 0 && isValidUpiId(state.settings.upiId)) {
+    methods.push(
+      {value:'UPI QR', icon:'qr_code_2', title:'Scan UPI QR', description:'Pay the exact order amount'},
+      {value:'Google Pay', icon:'account_balance_wallet', title:'Google Pay', description:'Open the app with amount and order reference'},
+      {value:'PhonePe', icon:'smartphone', title:'PhonePe', description:'Open the app with amount and order reference'},
+      {value:'Paytm', icon:'account_balance_wallet', title:'Paytm', description:'Open the app with amount and order reference'},
+      {value:'Any UPI App', icon:'apps', title:'Other UPI app', description:'Choose from UPI apps installed on your phone'}
+    );
+  }
+  if (bill.grand > 0 && state.settings.cashOnDeliveryEnabled) {
+    methods.push({value:'Cash on Delivery', icon:'payments', title:'Cash on Delivery', description:'Pay at your doorstep'});
+  }
+  return methods;
+}
+function updatePaymentAction() {
+  const btn = $('#payNowBtn'), label = $('#payBtnLabel'), hint = $('#paymentActionHint');
+  if (!btn || !label) return;
+  const bill = calcBill();
+  const method = bill.grand === 0 ? 'TINU Wallet' : selectedPaymentMethod;
+  const online = bill.grand > 0 && !!method && method !== 'Cash on Delivery' && isValidUpiId(state.settings.upiId);
+  const remaining = online ? Math.max(0, Math.ceil((paymentConfirmStartedAt + 5000 - Date.now()) / 1000)) : 0;
+  const paused = isOrderingPaused();
+  const methodAvailable = bill.grand === 0 || availablePaymentMethods(bill).some(item => item.value === method);
+  btn.hidden = online && remaining > 0;
+  btn.disabled = paused || !cart.items.length || !methodAvailable || (online && !paymentConfirmStartedAt);
+  label.textContent = paused ? (isCurfewActive() ? 'Closed Until 7:00 AM' : 'Ordering Paused')
+    : (method === 'Cash on Delivery' ? 'Place Cash on Delivery Order'
+      : (bill.grand === 0 ? 'Place Order with Wallet' : (method ? 'I paid - submit for verification' : 'Payment unavailable')));
+  if (hint) {
+    hint.textContent = paused
+      ? (isCurfewActive() ? 'Ordering is closed overnight. Kitchens reopen at 7:00 AM.' : 'Ordering is temporarily paused.')
+      : (online
+        ? (remaining ? 'Complete payment in the app or by scanning the QR. The confirmation button appears in ' + remaining + ' seconds.' : 'Only continue after paying. This submits an order pending manual Admin verification; it does not confirm that money arrived.')
+        : (method === 'Cash on Delivery' ? 'Pay cash at the door. No online payment is collected.' : (bill.grand === 0 ? 'Your wallet covers the payable amount.' : 'No payment method is available. Contact support.')));
+  }
+}
 function renderPayment() {
   const bill = calcBill();
   renderDeliveryLocation();
   const card = $('#paymentAmountCard');
   if (!card) return;
-  const payBtn = $('#payNowBtn'), payLabel = $('#payBtnLabel'), details = $('#paymentDetails');
-  const orderingPaused = state.settings.accepting === false;
+  const details = $('#paymentDetails');
+  const options = $('#paymentMethodOptions');
+  const continueBtn = $('#continuePaymentBtn');
+  const continueLabel = $('#continuePaymentLabel');
   if (!cart.items.length) {
+    checkoutOrderId = '';
+    checkoutFingerprint = '';
+    selectedPaymentMethod = '';
+    paymentConfirmStartedAt = 0;
     card.innerHTML = '<div class="card pad-sm row-between"><span><strong>Order Amount</strong><br><small class="muted">Your cart is empty</small></span><strong>₹0</strong></div>';
     if (details) { details.hidden = true; details.innerHTML = ''; }
-    if (payLabel) payLabel.textContent = 'Pay ₹0';
-    if (payBtn) payBtn.disabled = true;
+    if (options) options.innerHTML = '';
+    if (continueBtn) continueBtn.hidden = true;
     return;
   }
-  if (payBtn) payBtn.disabled = orderingPaused;
-  const first = cart.items[0];
-  card.innerHTML = '<div class="card pad-sm row-between"><div class="row gap">' + thumbHtml(first, 'pay-thumb') + '<div><p class="muted small">Order Amount</p><button type="button" class="link-btn" data-action="toggle-pay-details" style="padding:0">' + (ui.payDetailsOpen ? 'Hide Details' : 'View Details') + '</button></div></div><h2>' + money(bill.grand) + '</h2></div>';
+  ensureCheckoutOrderId(bill);
+  const methods = availablePaymentMethods(bill);
+  const currentMethod = document.querySelector('input[name="payMethod"]:checked');
+  const selectedMethod = currentMethod && methods.some(m => m.value === currentMethod.value)
+    ? currentMethod.value
+    : (methods.some(m => m.value === selectedPaymentMethod) ? selectedPaymentMethod : (methods.length ? methods[0].value : ''));
+  selectedPaymentMethod = bill.grand === 0 ? 'TINU Wallet' : selectedMethod;
+  if (options) {
+    options.innerHTML = bill.grand === 0
+      ? '<div class="pay-option"><span class="material-symbols-outlined primary-icon">account_balance_wallet</span><span><strong>Wallet balance</strong><br><small class="muted">Covers the full payable amount</small></span></div>'
+      : methods.map(m => '<label class="pay-option ' + (m.value === selectedMethod ? 'selected' : '') + '"><span class="row gap"><input type="radio" name="payMethod" value="' + esc(m.value) + '" ' + (m.value === selectedMethod ? 'checked' : '') + '><span><strong>' + esc(m.title) + '</strong><br><small class="muted">' + esc(m.description) + '</small></span></span><span class="material-symbols-outlined primary-icon">' + m.icon + '</span></label>').join('')
+        || '<p class="secure-note">Online UPI is not configured and Cash on Delivery is disabled. Contact support to place an order.</p>';
+  }
+  card.innerHTML = '<div class="card pad-sm row-between"><div class="row gap">' + thumbHtml(cart.items[0], 'pay-thumb') + '<div><p class="muted small">Final amount due</p><button type="button" class="link-btn" data-action="toggle-pay-details" style="padding:0">' + (ui.payDetailsOpen ? 'Hide Details' : 'View Details') + '</button></div></div><h2>' + money(bill.grand) + '</h2></div>';
   if (details) {
     details.hidden = !ui.payDetailsOpen;
     let html = cart.items.map(i => '<div class="details-row"><span>' + i.qty + 'x ' + esc(i.name) + '</span><span>' + money(i.price * i.qty) + '</span></div>').join('');
@@ -1110,7 +1391,60 @@ function renderPayment() {
     html += '<div class="details-row" style="font-weight:800;color:var(--on-surface)"><span>To Pay</span><span>' + money(bill.grand) + '</span></div>';
     details.innerHTML = html;
   }
-  if (payLabel) payLabel.textContent = orderingPaused ? 'Ordering Paused' : (bill.grand === 0 ? 'Place Order with Wallet' : ('Pay ' + money(bill.grand)));
+  if (continueBtn) {
+    continueBtn.hidden = bill.grand > 0 && !methods.length;
+    continueBtn.disabled = isOrderingPaused() || (!methods.length && bill.grand > 0);
+    if (continueLabel) {
+      const selected = methods.find(m => m.value === selectedMethod);
+      continueLabel.textContent = bill.grand === 0 ? 'Review wallet payment' : (selected ? 'Continue with ' + selected.title : 'Continue to payment');
+    }
+  }
+}
+function renderPaymentDetail() {
+  const content = $('#paymentDetailContent');
+  if (!content) return;
+  const bill = calcBill();
+  const method = bill.grand === 0 ? 'TINU Wallet' : selectedPaymentMethod;
+  if (!cart.items.length || (!method && bill.grand > 0)) {
+    content.innerHTML = '<div class="card pad-sm"><p class="muted">Select an available payment method to continue.</p></div>';
+    updatePaymentAction();
+    return;
+  }
+  const orderId = ensureCheckoutOrderId(bill);
+  if (method === 'Cash on Delivery') {
+    content.innerHTML = '<section class="upi-payment-panel"><div class="upi-panel-heading"><span class="material-symbols-outlined">payments</span><div><h3>Cash on delivery</h3><p class="muted small">Pay ' + money(bill.grand) + ' in cash when your order arrives.</p></div></div><div class="details-row"><span>Order reference</span><strong class="mono">' + esc(orderId.slice(-4)) + '</strong></div></section>';
+  } else if (method === 'TINU Wallet') {
+    content.innerHTML = '<section class="upi-payment-panel"><div class="upi-panel-heading"><span class="material-symbols-outlined">account_balance_wallet</span><div><h3>Paid from TINU Wallet</h3><p class="muted small">Your wallet covers the full payable amount of ' + money(bill.grand) + '.</p></div></div></section>';
+  } else {
+    if (!isValidUpiId(state.settings.upiId)) {
+      content.innerHTML = '<div class="card pad-sm"><p class="muted">UPI payment is no longer available. Return to payment methods and choose another option.</p></div>';
+      updatePaymentAction();
+      return;
+    }
+    const uri = buildUpiUri(method, bill.grand);
+    const appButtons = ['Google Pay','PhonePe','Paytm','Any UPI App'].map(app => '<button type="button" class="btn btn-outline btn-sm" data-action="open-upi-app" data-app="' + esc(app) + '"><span class="material-symbols-outlined">' + (app === 'Any UPI App' ? 'apps' : 'open_in_new') + '</span>' + esc(app === method ? 'Reopen ' + app : 'Open ' + app) + '</button>').join('');
+    content.innerHTML = '<section class="upi-payment-panel"><div class="upi-panel-heading"><span class="material-symbols-outlined">qr_code_2</span><div><h3>Pay ' + money(bill.grand) + ' to ' + esc(state.settings.upiPayeeName || 'TINU') + '</h3><p class="muted small">UPI ID: ' + esc(state.settings.upiId) + '</p></div></div><div class="upi-payment-content"><div id="upiQrCode" class="upi-qr" role="img" aria-label="UPI payment QR code"></div><div class="upi-payment-info"><p>Order reference <strong class="mono">' + esc(orderId.slice(-4)) + '</strong></p><p><strong>' + esc(method === 'UPI QR' ? 'Scan this QR with a UPI app.' : method + ' was selected.') + '</strong></p><p class="muted small">The amount and order reference are prefilled. Confirm the recipient and amount in your UPI app. If the selected app did not open, use the QR or another app button.</p><div class="upi-app-buttons">' + appButtons + '</div><button type="button" class="link-btn" data-action="copy-upi-id"><span class="material-symbols-outlined">content_copy</span>Copy UPI ID</button></div></div></section>';
+    renderUpiQr(uri);
+  }
+  updatePaymentAction();
+}
+function beginPaymentMethod(method, launchApp) {
+  const bill = calcBill();
+  if (!cart.items.length) { showToast('Your cart is empty.'); return; }
+  if (isOrderingPaused()) { showToast(isCurfewActive() ? 'Ordering is closed overnight. Kitchens reopen at 7:00 AM.' : 'Ordering is temporarily paused.'); return; }
+  if (bill.grand === 0) method = 'TINU Wallet';
+  else if (!availablePaymentMethods(bill).some(item => item.value === method)) {
+    showToast('That payment method is no longer available.');
+    renderPayment();
+    return;
+  }
+  selectedPaymentMethod = method;
+  paymentConfirmStartedAt = Date.now();
+  ensureCheckoutOrderId(bill);
+  showPage('payment-detail');
+  if (launchApp && method !== 'UPI QR' && method !== 'Cash on Delivery' && method !== 'TINU Wallet') {
+    window.location.href = buildUpiUri(method, bill.grand);
+  }
 }
 function findStoredProfile() {
   if (currentUser) {
@@ -1130,7 +1464,7 @@ function findStoredProfile() {
 async function placeOrder() {
   const bill = calcBill();
   if (!cart.items.length) { showToast('Your cart is empty.'); return; }
-  if (state.settings.accepting === false) { showToast('Ordering is temporarily paused. Please try again later.'); return; }
+  if (isOrderingPaused()) { showToast(isCurfewActive() ? 'Ordering is closed overnight. Kitchens reopen at 7:00 AM.' : 'Ordering is temporarily paused. Please try again later.'); return; }
   if (!currentUser) {
     redirectAfterLogin = 'payment';
     showLoginView();
@@ -1151,10 +1485,16 @@ async function placeOrder() {
   try {
     assertDb();
     const checked = document.querySelector('input[name=payMethod]:checked');
-    const method = checked ? checked.value : 'UPI';
+    const method = bill.grand === 0 ? 'TINU Wallet' : (checked ? checked.value : '');
+    if (bill.grand > 0 && !method) { showToast('Choose an available payment method.'); return; }
+    if (method === 'Cash on Delivery' && !state.settings.cashOnDeliveryEnabled) { showToast('Cash on Delivery is not currently available.'); return; }
+    const isOnlinePayment = bill.grand > 0 && method !== 'Cash on Delivery';
+    if (isOnlinePayment && !isValidUpiId(state.settings.upiId)) { showToast('UPI payment is not configured. Choose Cash on Delivery or contact support.'); return; }
+    if (isOnlinePayment && Date.now() < paymentConfirmStartedAt + 5000) { showToast('Please wait for the payment confirmation button.'); return; }
     const restaurant = state.restaurants.find(r => r.id === cart.restaurantId);
-    const displayId = '#TINU' + String(Date.now()).slice(-6) + Math.floor(Math.random() * 90 + 10);
-    const paymentLabel = method === 'Cash on Delivery' ? 'Cash on Delivery' : method === 'Card Payment' ? 'Card Paid' : method === 'Net Banking' ? 'Net Banking Paid' : method;
+    const displayId = ensureCheckoutOrderId(bill);
+    const paymentStatus = method === 'Cash on Delivery' ? 'cash_on_delivery' : (isOnlinePayment ? 'pending' : 'wallet_paid');
+    const paymentLabel = method === 'Cash on Delivery' ? method : (isOnlinePayment ? 'UPI - ' + method : 'TINU Wallet');
     const payload = {
       id: displayId,
       userId: currentUser.uid,
@@ -1178,6 +1518,13 @@ async function placeOrder() {
       totalPayable: bill.grand,
       total: bill.beforeWallet,
       payment: paymentLabel,
+      paymentMethod: method,
+      paymentStatus: paymentStatus,
+      paymentOrderRef: isOnlinePayment ? displayId.slice(-4) : '',
+      paymentUpiId: isOnlinePayment ? state.settings.upiId : '',
+      paymentPayeeName: isOnlinePayment ? (state.settings.upiPayeeName || 'TINU') : '',
+      paymentReviewedAt: '',
+      paymentReviewedBy: '',
       stage: 'new',
       status: 'New Received',
       etaText: (restaurant && restaurant.deliveryTime) || '30–40 mins',
@@ -1206,10 +1553,14 @@ async function placeOrder() {
     saveJson('tinuLastOrderId', displayId);
     cart = {restaurantId:'', restaurantName:'', items:[], couponCode:'', walletUsed:0};
     saveCart();
+    checkoutOrderId = '';
+    checkoutFingerprint = '';
+    paymentConfirmStartedAt = 0;
+    selectedPaymentMethod = '';
     deliveryLocation = null;
     renderDeliveryLocation();
     showPage('placed');
-    showToast('Order placed successfully.');
+    showToast(paymentStatus === 'pending' ? 'Order submitted. Payment is awaiting Admin verification.' : 'Order placed successfully.');
   } catch (e) {
     console.error(e);
     showToast('Could not place order. Check Firebase rules/internet.');
@@ -1249,14 +1600,22 @@ function renderPlaced() {
   const rest = state.restaurants.find(r => r.id === order.restaurantId || r.name === String(order.restaurant).split('•')[0].trim());
   const eta = order.etaText || (rest && rest.deliveryTime) || '30–40 mins';
   const stageIdx = order.stage === 'delivered' ? 2 : order.stage === 'picked' ? 1 : 0;
+  const paymentPending = order.paymentStatus === 'pending';
+  const paymentMissing = order.paymentStatus === 'not_received';
+  const paymentConfirmed = order.paymentStatus === 'received' || order.paymentStatus === 'paid' || order.paymentStatus === 'wallet_paid';
+  const placedTitle = paymentPending ? 'Order Submitted' : (paymentMissing ? 'Payment Not Received' : 'Order Placed!');
+  const placedMessage = paymentPending
+    ? 'Your order is waiting for Admin payment verification. It is not confirmed as paid yet.'
+    : (paymentMissing ? 'Admin could not confirm the payment. Please contact support before placing another order.' : (order.stage === 'new' && paymentConfirmed ? 'Payment confirmed. Waiting for the restaurant to accept your order.' : (order.paymentStatus === 'cash_on_delivery' ? 'Your order is submitted. Pay cash when it arrives.' : 'Your delicious food is on the way.')));
   const steps = [{icon:'restaurant', label:'Preparing'}, {icon:'two_wheeler', label:'Out for Delivery'}, {icon:'home', label:'Delivered'}];
   const offer = state.offers.find(o => o.active);
   const imgInner = rest && isImageUrl(rest.image) ? '<img src="' + esc(rest.image) + '" alt="' + esc(rest.name) + '">' : esc(rest ? (rest.emoji || inferEmoji(rest.name)) : '🍽️');
   const promoHtml = offer ? '<div class="card pad-sm promo-card row-between"><div><strong>' + esc(offer.title) + '</strong><p class="muted small">' + esc(offer.desc || offer.code) + '</p></div><button type="button" class="btn btn-primary btn-sm" data-action="order-again" data-id="' + esc(order.id) + '">Order Again</button></div>' : '';
   box.innerHTML = '<div class="placed-wrap">' +
     '<div class="placed-imgwrap"><div class="placed-img">' + imgInner + '</div><span class="check-badge"><span class="material-symbols-outlined">check</span></span></div>' +
-    '<div><h1>Order Placed!</h1><p class="muted mt-small">Your delicious food is on the way</p></div>' +
-    '<div class="card pad-sm summary-card"><div class="row-between"><span class="muted">Order ID</span><strong class="mono">' + esc(order.id) + '</strong></div><div class="row-between mt-small"><span class="muted">Estimated Delivery</span><strong class="primary">' + esc(eta) + '</strong></div><div class="row-between mt-small"><span class="muted">Status</span>' + pill(userStatusLabel(order.stage), statusPillClass(order.stage)) + '</div></div>' +
+    '<div><h1>' + esc(placedTitle) + '</h1><p class="muted mt-small">' + esc(placedMessage) + '</p></div>' +
+    '<div class="card pad-sm summary-card"><div class="row-between"><span class="muted">Order ID</span><strong class="mono">' + esc(order.id) + '</strong></div><div class="row-between mt-small"><span class="muted">Estimated Delivery</span><strong class="primary">' + esc(eta) + '</strong></div><div class="row-between mt-small"><span class="muted">Status</span>' + orderStatusUserView(order) + '</div><div class="row-between mt-small"><span class="muted">Payment</span>' + paymentStatusUserView(order) + '</div></div>' +
+    orderHelpHtml() +
     '<div class="tracker">' + steps.map((s, i) => '<div class="tracker-step ' + (i <= stageIdx && order.stage !== 'cancelled' ? 'done' : '') + (order.stage === 'cancelled' ? ' cancelled' : '') + '"><span class="material-symbols-outlined tracker-icon">' + s.icon + '</span><span>' + s.label + '</span></div>').join('') + '</div>' +
     promoHtml +
     '<button type="button" class="btn btn-outline btn-block" data-page="home"><span class="material-symbols-outlined">home</span>Go to Home</button></div>';
@@ -1307,7 +1666,7 @@ function renderMyOrders() {
     const btn = isActive
       ? '<button type="button" class="btn btn-primary btn-sm" data-action="track-order" data-id="' + esc(o.id) + '">Track Order</button>'
       : '<button type="button" class="btn btn-outline btn-sm" data-action="reorder-order" data-id="' + esc(o.id) + '">Reorder</button>';
-    return '<article class="order-user-card ' + (isActive ? 'active-card' : '') + '"><div class="row-between"><div class="row gap">' + thumb + '<div><strong>' + esc(rest ? rest.name : String(o.restaurant).split('•')[0].trim()) + '</strong><br><span class="mono muted small">' + esc(o.id) + '</span></div></div>' + pill(userStatusLabel(o.stage), statusPillClass(o.stage)) + '</div><p class="muted small">' + esc(itemsText(o)) + '</p><div class="row-between order-user-foot"><strong>' + money(amount) + '</strong>' + btn + '</div></article>';
+    return '<article class="order-user-card ' + (isActive ? 'active-card' : '') + '"><div class="row-between"><div class="row gap">' + thumb + '<div><strong>' + esc(rest ? rest.name : String(o.restaurant).split('•')[0].trim()) + '</strong><br><span class="mono muted small">' + esc(o.id) + '</span></div></div>' + orderStatusUserView(o) + '</div><p class="muted small">' + esc(itemsText(o)) + '</p><div class="row-between"><span class="muted small">Payment</span>' + paymentStatusUserView(o) + '</div><div class="row-between order-user-foot"><strong>' + money(amount) + '</strong>' + btn + '</div>' + orderHelpHtml() + '</article>';
   }).join('') : emptyState('receipt_long', 'No orders yet', 'Orders you place will appear here.', '<button type="button" class="btn btn-primary btn-sm" data-page="home">Browse Restaurants</button>');
 }
 function renderOffersUser() {
@@ -1327,6 +1686,27 @@ function supportPanelHtml() {
   if (state.settings.supportPhone) links += '<a class="btn btn-primary btn-sm" href="tel:' + esc(state.settings.supportPhone.replace(/[^+\d]/g, '')) + '"><span class="material-symbols-outlined">call</span>Call Support</a>';
   if (state.settings.supportEmail) links += '<a class="btn btn-outline btn-sm" href="mailto:' + esc(state.settings.supportEmail) + '"><span class="material-symbols-outlined">mail</span>Email Support</a>';
   return '<section class="panel-card"><strong>Help &amp; Support</strong><p class="muted small mt-small">' + esc(state.settings.supportText || 'For help with a live order, please contact the restaurant or TINU support.') + '</p>' + (links ? '<div class="row gap mt wrap">' + links + '</div>' : '') + '</section>';
+}
+function paymentStatusUserView(order) {
+  const status = String(order.paymentStatus || 'legacy_unknown').toLowerCase();
+  if (status === 'cash_on_delivery') return pill('Cash due on delivery', 'amber');
+  if (status === 'received' || status === 'paid') return pill('Payment received', 'green');
+  if (status === 'wallet_paid') return pill('Paid from TINU Wallet', 'green');
+  if (status === 'not_received') return pill('Payment not received', 'red');
+  if (status === 'pending') return pill('Awaiting payment verification', 'amber');
+  return pill('Payment status unavailable', 'amber');
+}
+function orderStatusUserView(order) {
+  if (order.paymentStatus === 'pending') return pill('Payment review', 'amber');
+  if (order.paymentStatus === 'not_received') return pill('Payment issue', 'red');
+  return pill(userStatusLabel(order.stage), statusPillClass(order.stage));
+}
+function orderHelpHtml() {
+  const phone = String(state.settings.supportPhone || '').trim();
+  const email = String(state.settings.supportEmail || '').trim();
+  const links = (phone ? '<a class="btn btn-primary btn-sm" href="' + esc(telHref(phone)) + '"><span class="material-symbols-outlined">call</span>Call Support</a>' : '')
+    + (email ? '<a class="btn btn-outline btn-sm" href="mailto:' + esc(email) + '"><span class="material-symbols-outlined">mail</span>Email Support</a>' : '');
+  return '<details class="order-help"><summary><span class="material-symbols-outlined" aria-hidden="true">help</span>Need help with this order?</summary><div><p class="muted small">' + esc(state.settings.supportText || 'Contact TINU support for help with this order.') + '</p>' + (links ? '<div class="row gap wrap mt-small">' + links + '</div>' : '<p class="muted small mt-small">Support contact details are not configured yet.</p>') + '</div></details>';
 }
 function renderProfile() {
   const card = $('#profileCard'), menu = $('#profileMenu'), panels = $('#profilePanels'), formWrap = $('#profileFormWrap');
@@ -1425,12 +1805,13 @@ function renderAuthMode() {
     if (e) e.hidden = !signup;
   });
   const title = $('#authTitle'); if (title) title.textContent = signup ? 'Create your account' : 'Sign in to your account';
-  const sub = $('#authSub'); if (sub) sub.textContent = signup ? 'Create your TINU account and get ₹100 wallet bonus' : 'Use your email and password or continue with Google';
+  const sub = $('#authSub'); if (sub) sub.textContent = signup ? 'Create your TINU account and get ' + money(state.settings.welcomeWalletAmount) + ' wallet credit' : 'Use your email and password or continue with Google';
   const label = $('#authSubmitLabel'); if (label) label.textContent = signup ? 'Create Account' : 'Sign In';
   const modeText = $('#authModeText');
   if (modeText) modeText.innerHTML = signup
     ? 'Already have an account? <button type="button" class="link-btn" data-action="toggle-auth-mode">Sign in</button>'
     : 'New to TINU? <button type="button" class="link-btn" data-action="toggle-auth-mode">Create account</button>';
+  renderLoginSettings();
   setAuthError('');
 }
 function togglePasswordVisibility() {
@@ -1460,17 +1841,32 @@ async function handleAuthSubmit() {
     pendingWelcomeBonus = true;
     authBusyFlag = true;
     setAuthBusy(true, 'Creating account…');
+    let newlyCreatedUser = null;
     try {
-      await fbAuth.createUserWithEmailAndPassword(email, pass);
-      if (fbAuth.currentUser) await fbAuth.currentUser.updateProfile({displayName:name}).catch(() => {});
-      if (fbAuth.currentUser) enterAfterLogin(fbAuth.currentUser);
+      if (!publicSettingsLoaded) await loadPublicData();
+      if (!publicSettingsLoaded) {
+        throw new Error('Registration settings could not be loaded. Refresh and try again.');
+      }
+      deferAuthEntry = true;
+      const credential = await fbAuth.createUserWithEmailAndPassword(email, pass);
+      newlyCreatedUser = credential.user;
+      await claimRegistrationSlot(newlyCreatedUser);
+      if (newlyCreatedUser) await newlyCreatedUser.updateProfile({displayName:name}).catch(() => {});
+      deferAuthEntry = false;
+      if (newlyCreatedUser) await enterAfterLogin(newlyCreatedUser);
     } catch (e) {
+      if (newlyCreatedUser) {
+        try { await removeUnclaimedAccount(newlyCreatedUser); }
+        catch (removeError) { e = removeError; }
+      }
+      deferAuthEntry = false;
       pendingWelcomeBonus = false;
       pendingSignupData = null;
-      const msg = authErrorMsg(e);
+      const msg = e.message && e.message.startsWith('Could not verify the browser') ? e.message : authErrorMsg(e);
       setAuthError(msg);
       showToast(msg);
     } finally {
+      deferAuthEntry = false;
       authBusyFlag = false;
       setAuthBusy(false);
     }
@@ -1496,20 +1892,39 @@ async function googleLogin() {
   if (authBusyFlag) return;
   if (!fbAuth) { setAuthError('Firebase Authentication not loaded. Check internet/CDN, or Skip to browse.'); return; }
   setAuthError('');
-  pendingWelcomeBonus = true;
+  pendingWelcomeBonus = false;
   pendingSignupData = null;
   authBusyFlag = true;
   setAuthBusy(true, 'Connecting Google…');
+  let newlyCreatedUser = null;
   try {
+    if (!publicSettingsLoaded) await loadPublicData();
+    deferAuthEntry = true;
     const provider = new firebase.auth.GoogleAuthProvider();
-    await fbAuth.signInWithPopup(provider);
-    if (fbAuth.currentUser) enterAfterLogin(fbAuth.currentUser);
+    const credential = await fbAuth.signInWithPopup(provider);
+    const isNewUser = !!(credential.additionalUserInfo && credential.additionalUserInfo.isNewUser);
+    newlyCreatedUser = isNewUser ? credential.user : null;
+    pendingWelcomeBonus = isNewUser;
+    if (isNewUser) {
+      if (!publicSettingsLoaded) throw new Error('Registration settings could not be loaded. Refresh and try again.');
+      pendingSignupData = {name:credential.user.displayName || '', email:credential.user.email || '', phone:''};
+      await claimRegistrationSlot(credential.user);
+    }
+    deferAuthEntry = false;
+    if (credential.user) await enterAfterLogin(credential.user);
   } catch (e) {
+    if (newlyCreatedUser) {
+      try { await removeUnclaimedAccount(newlyCreatedUser); }
+      catch (removeError) { e = removeError; }
+    }
+    deferAuthEntry = false;
     pendingWelcomeBonus = false;
-    const msg = authErrorMsg(e);
+    pendingSignupData = null;
+    const msg = e.message && e.message.startsWith('Could not verify the browser') ? e.message : authErrorMsg(e);
     setAuthError(msg);
     showToast(msg);
   } finally {
+    deferAuthEntry = false;
     authBusyFlag = false;
     setAuthBusy(false);
   }
@@ -1547,6 +1962,7 @@ function goLogin(target) {
   showLoginView();
 }
 async function logout() {
+  detachUserProfileRealtime();
   try { if (fbAuth) await fbAuth.signOut(); } catch (e) {}
   guestSkip = false;
   removeSession('tinuGuestSkip');
@@ -1605,18 +2021,6 @@ function handleClick(e) {
     renderHome();
   }
   else if (action === 'open-filter') openModal('filterModal');
-  else if (action === 'toggle-notify') {
-    notifyOn = !notifyOn;
-    saveJson('tinuNotify7amV1', notifyOn);
-    renderClosedNotify();
-    showToast(notifyOn ? 'Alert set for 7:00 AM reopening.' : '7:00 AM alert removed.');
-  }
-  else if (action === 'schedule-item') {
-    const key = act.dataset.rest + '|' + act.dataset.item;
-    if (scheduledItems.has(key)) { scheduledItems.delete(key); showToast('Pre-order removed.'); }
-    else { scheduledItems.add(key); showToast('Breakfast pre-order scheduled for 7:00 AM.'); }
-    saveScheduled(); renderClosedItems();
-  }
   else if (action === 'share-rest') { const r = state.restaurants.find(x => x.id === id); shareRestaurant(r); }
   else if (action === 'rest-tab') { ui.restTab = act.dataset.tab; renderRestaurantDetail(); }
   else if (action === 'cart-step') {
@@ -1640,11 +2044,29 @@ function handleClick(e) {
   else if (action === 'wallet-quick') { const amt = act.dataset.amt === 'full' ? calcBill().beforeWallet : Number(act.dataset.amt || 0); applyWalletAmount(amt); }
   else if (action === 'go-payment') {
     if (!cart.items.length) { showToast('Your cart is empty.'); return; }
-    if (state.settings.accepting === false) { showToast('Ordering is temporarily paused. Please try again later.'); return; }
+    if (isOrderingPaused()) { showToast(isCurfewActive() ? 'Ordering is closed overnight. Kitchens reopen at 7:00 AM.' : 'Ordering is temporarily paused. Please try again later.'); return; }
     if (!currentUser) { redirectAfterLogin = 'payment'; showLoginView(); showToast('Please sign in to checkout.'); return; }
     showPage('payment');
   }
   else if (action === 'toggle-pay-details') { ui.payDetailsOpen = !ui.payDetailsOpen; renderPayment(); }
+  else if (action === 'continue-payment') {
+    const checked = document.querySelector('input[name="payMethod"]:checked');
+    beginPaymentMethod(calcBill().grand === 0 ? 'TINU Wallet' : (checked ? checked.value : ''), true);
+  }
+  else if (action === 'open-upi-app') {
+    const app = act.dataset.app || 'Any UPI App';
+    if (!isValidUpiId(state.settings.upiId)) { showToast('UPI payment is not configured.'); return; }
+    const radio = Array.from(document.querySelectorAll('input[name="payMethod"]')).find(input => input.value === app);
+    if (radio) radio.checked = true;
+    selectedPaymentMethod = app;
+    renderPayment();
+    renderPaymentDetail();
+    window.location.href = buildUpiUri(app, calcBill().grand);
+  }
+  else if (action === 'copy-upi-id') {
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { showToast('Copy is unavailable in this browser. UPI ID: ' + state.settings.upiId); return; }
+    navigator.clipboard.writeText(state.settings.upiId).then(() => showToast('UPI ID copied.')).catch(() => showToast('Could not copy the UPI ID. Please copy it manually.'));
+  }
   else if (action === 'use-delivery-location') requestDeliveryLocation();
   else if (action === 'clear-delivery-location') {
     deliveryLocation = null;
@@ -1705,8 +2127,17 @@ function bindUI() {
   const fc = document.getElementById('filterClearBtn');
   if (fc) fc.addEventListener('click', clearFilters);
   document.addEventListener('click', handleClick);
+  document.addEventListener('change', e => {
+    if (e.target && e.target.name === 'payMethod') renderPayment();
+  });
   document.addEventListener('submit', handleSubmit);
   document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal('filterModal'); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && currentPage === 'payment-detail') updatePaymentAction();
+  });
+  window.addEventListener('focus', () => {
+    if (currentPage === 'payment-detail') updatePaymentAction();
+  });
 }
 
 applyState({});
@@ -1716,4 +2147,14 @@ renderAuthMode();
 if (guestSkip) { showAppShell(); showPage('home'); } else { showLoginView(); }
 initFirebase();
 setInterval(updateClosedCountdown, 1000);
+setInterval(() => {
+  if (currentPage === 'payment-detail') updatePaymentAction();
+}, 1000);
+setInterval(() => {
+  if (!state.settings.curfew) return;
+  if (currentPage === 'home') renderHome();
+  else if (currentPage === 'cart') renderCart();
+  else if (currentPage === 'payment') renderPayment();
+  else if (currentPage === 'payment-detail') renderPaymentDetail();
+}, 60000);
 if (!refreshTimer) refreshTimer = setInterval(refreshOrders, 15000);
