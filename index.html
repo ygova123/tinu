@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>TINU — Food Delivery</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Display:wght@600;700;800&family=Source+Code+Pro:wght@500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fredoka:wght@600;700&family=Manrope:wght@600;700;800&family=Source+Code+Pro:wght@500;600&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
@@ -30,7 +30,7 @@
     </header>
     <main class="login-main">
       <section class="login-card">
-        <div><h2 id="authTitle">Sign in to your account</h2><p id="authSub" class="muted small mt-small">Use your email and password or continue with Google</p></div>
+        <div><h2 id="authTitle">Sign in to your account</h2><p id="authSub" class="muted small mt-small">Use your email and password or continue with Google</p><p id="registrationPolicyNotice" class="muted tiny mt-small" hidden></p></div>
         <form id="authForm" class="form-stack">
           <div id="signupNameWrap" hidden><label>Name<input id="authName" placeholder="Your full name"></label></div>
           <div id="signupPhoneWrap" hidden><label>Phone<input id="authPhone" placeholder="+91 ..."></label></div>
@@ -46,7 +46,7 @@
         </button>
         <p id="authModeText" class="center small muted">New to TINU? <button type="button" class="link-btn" data-action="toggle-auth-mode">Create account</button></p>
       </section>
-      <section class="perks-banner"><span class="perks-icon"><span class="material-symbols-outlined">redeem</span></span><div><strong>Get ₹100 in TINU Wallet</strong><p class="muted small">Instant welcome bonus on your first order with code TINU50.</p></div></section>
+      <section class="perks-banner"><span class="perks-icon"><span class="material-symbols-outlined">redeem</span></span><div><strong>Get <span id="loginWelcomeAmount">₹100</span> in TINU Wallet</strong><p class="muted small">Welcome credit added when you create your account.</p></div></section>
     </main>
     <footer class="login-footer"><p class="muted small">By continuing, you agree to TINU's Terms of Service &amp; Privacy Policy.</p></footer>
   </div>
@@ -80,7 +80,8 @@
         <div class="hero-gradient"></div>
         <div class="hero-content">
           <h1 id="heroTitle">Craving Something Delicious?</h1>
-          <button type="button" class="btn btn-primary btn-sm" data-action="hero-order">Order Now <span class="material-symbols-outlined">arrow_forward</span></button>
+          <p id="heroDescription" class="hero-description">Freshly prepared by kitchens near you.</p>
+          <button type="button" class="btn btn-primary btn-sm" data-action="hero-order"><span id="heroButtonLabel">Order Now</span><span class="material-symbols-outlined">arrow_forward</span></button>
         </div>
       </section>
       <div class="search-row">
@@ -112,15 +113,14 @@
             <text x="148" y="56" fill="#FFDBCC" font-family="Fredoka, sans-serif" font-size="11" font-weight="700" class="anim-twinkle-2" style="transform-box: fill-box; transform-origin: center;">z</text>
           </svg>
         </div>
-        <div><h2>All Kitchens Are Resting</h2><p class="closed-sub">Our partner chefs have wrapped up for the night. Fresh kitchens reopen at 7:00 AM sharp.</p></div>
+        <div><h2 id="closedTitle">All Kitchens Are Resting</h2><p id="closedMessage" class="closed-sub">Our partner chefs have wrapped up for the night. Fresh kitchens reopen at 7:00 AM sharp.</p></div>
         <div class="closed-countdown"><span>Reopening in</span><strong id="closedCountdown" class="mono">--h --m --s</strong></div>
-        <button id="closedNotifyBtn" type="button" class="btn btn-primary btn-block" data-action="toggle-notify"><span id="closedNotifyIcon" class="material-symbols-outlined">notifications_active</span><span id="closedNotifyLabel">Notify Me at 7:00 AM</span></button>
       </section>
       <section>
-        <div class="row-between"><h3>Pre-Order Tomorrow's Breakfast</h3><span class="pill peach">7:00 AM Slot</span></div>
+        <div class="row-between"><h3>Popular picks for when kitchens reopen</h3><span class="pill peach">From 7:00 AM</span></div>
         <div id="closedItems" class="stack-sm mt"></div>
       </section>
-      <section class="info-note"><span class="material-symbols-outlined primary-icon">info</span><p class="muted small">Kitchens close nightly from 11:00 PM to 7:00 AM. Scheduled morning orders are dispatched automatically at 7:05 AM.</p></section>
+      <section class="info-note"><span class="material-symbols-outlined primary-icon">info</span><p class="muted small">Kitchens close nightly from 11:00 PM to 7:00 AM. Scheduled orders and reopening alerts are not available yet; place an order after kitchens reopen.</p></section>
     </div>
   </section>
 
@@ -161,15 +161,21 @@
       </section>
       <div id="paymentDetails" class="card pad-sm" hidden></div>
       <h2>Choose Payment Method</h2>
-      <div class="stack-sm">
-        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="UPI" checked><span><strong>UPI</strong><br><small class="muted">Pay with any UPI app</small></span></span><span class="material-symbols-outlined primary-icon">qr_code_2</span></label>
-        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="Card Payment"><span><strong>Card Payment</strong><br><small class="muted">Visa, Mastercard, RuPay</small></span></span><span class="material-symbols-outlined muted-icon">credit_card</span></label>
-        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="Wallets"><span><strong>Wallets</strong><br><small class="muted">Paytm, PhonePe, Amazon Pay</small></span></span><span class="material-symbols-outlined muted-icon">account_balance_wallet</span></label>
-        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="Net Banking"><span><strong>Net Banking</strong><br><small class="muted">All Indian Banks</small></span></span><span class="material-symbols-outlined muted-icon">account_balance</span></label>
-        <label class="pay-option"><span class="row gap"><input type="radio" name="payMethod" value="Cash on Delivery"><span><strong>Cash on Delivery</strong><br><small class="muted">Pay at your doorstep</small></span></span><span class="material-symbols-outlined muted-icon">payments</span></label>
-      </div>
-      <div class="secure-note">Online payment processing is not configured. UPI, card, and wallet choices are saved with the order, but no online charge is collected. Cash on Delivery is available.</div>
-      <button id="payNowBtn" type="button" class="btn btn-primary btn-block pay-btn" data-action="pay-now"><span id="payBtnLabel">Pay</span><span class="material-symbols-outlined">arrow_forward</span></button>
+      <div id="paymentMethodOptions" class="stack-sm"></div>
+      <button id="continuePaymentBtn" type="button" class="btn btn-primary btn-block pay-btn" data-action="continue-payment"><span id="continuePaymentLabel">Continue to payment</span><span class="material-symbols-outlined">arrow_forward</span></button>
+    </main>
+  </section>
+
+  <section id="page-payment-detail" class="page flush">
+    <header class="inner-head">
+      <button type="button" class="icon-btn" data-page="payment" aria-label="Back to payment methods"><span class="material-symbols-outlined">arrow_back</span></button>
+      <h2>Complete Payment</h2>
+      <span class="material-symbols-outlined green-text">verified_user</span>
+    </header>
+    <main class="page-body">
+      <div id="paymentDetailContent"></div>
+      <p id="paymentActionHint" class="secure-note" role="status"></p>
+      <button id="payNowBtn" type="button" class="btn btn-primary btn-block pay-btn" data-action="pay-now"><span id="payBtnLabel">Confirm Payment</span><span class="material-symbols-outlined">arrow_forward</span></button>
     </main>
   </section>
 
@@ -215,6 +221,7 @@
   </form>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
